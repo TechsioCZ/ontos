@@ -9,6 +9,7 @@ import {
   firstOutputMismatch,
   gatesBuildDriver,
   gatesInputDigest,
+  gatesInputIdentity,
   inventory,
   keepProof,
   planOutputCache,
@@ -137,6 +138,33 @@ it.effect('is stable for identical inputs, documentation, and unrelated private 
     return yield* Effect.void;
   }),
 );
+
+it.effect('keeps build variables in the gates digest and out of the committed-input proof', () =>
+  Effect.gen(function* proofInputs() {
+    const original = yield* gatesInputIdentity(inputs);
+    const changed = yield* gatesInputIdentity({ ...inputs, environment: [['ONTOS_PUBLIC_ORIGIN', OTHER_ORIGIN]] });
+    expect(changed.digest).not.toBe(original.digest);
+    expect(changed.inputs).toBe(original.inputs);
+    expect(original.inputs).toBe(yield* committedInputs(inputs.graph, driver, CATALOG_PATH));
+    const sourceChange = yield* gatesInputIdentity({ ...inputs, graph: changeEntry(SOURCE) });
+    expect(sourceChange.digest).not.toBe(original.digest);
+    expect(sourceChange.inputs).not.toBe(original.inputs);
+    return yield* Effect.void;
+  }),
+);
+
+it('follows a literal path after a quoted URL and ignores paths in line and block comments', () => {
+  const source = `// "verticals/another/src/service.ts"
+    /* "verticals/another/src/service.ts" */
+    const url = "https://example.test/"; readFile("verticals/another/shared/api.ts");`;
+  const graph = unitInputGraph({
+    entries: baseEntries,
+    packages: basePackages,
+    sources: new Map(sources).set(SOURCE, source),
+  });
+  expect(graph.reach(SOURCE).files).toContain(SHARED);
+  expect(graph.reach(SOURCE).files).not.toContain(`${UNRELATED}/src/service.ts`);
+});
 
 it.effect('changes for each committed input class, including Git modes and closure membership', () =>
   Effect.gen(function* committedInputClasses() {

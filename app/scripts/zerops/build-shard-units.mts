@@ -22,60 +22,61 @@ import { Argument, Command } from 'effect/cli';
 
 import { ReleaseIntentSchema, SHELL_ID, workspaceRoot } from './hosted-units.mts';
 
-/** The Shell's own shard. It builds alone: measured 74-116 s over the runs below, so shard 0 is never the slowest. */
+/** The Shell builds alone: 106–200 s across the four full runs below. */
 export const SHELL_SHARD = 0;
 
 /** `BUILD_JOBS=2` in the build job: every shard builds two units at a time, so every shard has two build lanes. */
 export const BUILD_LANES = 2;
 
 /**
- * Each module's build cost in seconds, for dealing only. Measured from the `built <unit> in Ns` lines of the five
- * stage runs that rebuilt every unit (43715845040, 43764570181, 43797839971, 43803674984, 43810710505), each run
- * normalised by its own mean module and then averaged, scaled back to the five-run mean of 80.6 s. Normalising first
- * is what makes the five runs comparable: workforce measured 56 s in one and 97 s in another because runner speed and
- * the lane-mate it shares a core with differ per run, while its share of the run is stable. Commerce Cart, Commerce
- * Order, Commerce Search, the Commerce Storefront API and Promotion were released after those runs; they are measured
- * the same way from the DEV deploys that rebuilt every unit (49039033679, 49060937523, 49075886648; Promotion from the
- * latter two, which served it).
+ * Build seconds for scheduling only. Full STABLE runs 52579681663, 52595741004, 52600088084 and 52603479842
+ * each built every module. Divide each `built <unit> in Ns` time by that run's mean module time, then average
+ * each module's ratios and scale back to the four-run mean (56.8 s) before rounding. This gives each run the
+ * same weight even when its runners were slower. The Shell is not in the module pool.
  */
 export const MODULE_BUILD_SECONDS = new Map([
-  ['assortment', 77],
-  ['catalog', 112],
-  ['commerce-cart', 54],
-  ['commerce-customer-context', 130],
-  ['commerce-market-catalog', 83],
-  ['commerce-order', 64],
-  ['commerce-search', 62],
-  ['commerce-storefront-api', 53],
-  ['crm', 90],
-  ['crm-activities', 75],
-  ['delivery', 75],
-  ['facility-operations', 79],
-  ['finance-billing', 90],
-  ['inventory', 72],
-  ['legal-agreements', 87],
-  ['merchandise', 85],
-  ['party-registry', 125],
-  ['payment-term-catalog', 46],
-  ['price-group-catalog', 63],
-  ['pricing', 73],
-  ['privacy', 94],
-  ['projects', 75],
-  ['promotion', 63],
-  ['property-leasing', 95],
-  ['property-portfolio', 70],
-  ['sales-insights', 76],
-  ['sales-pipeline', 77],
-  ['storefront-registry', 51],
-  ['symmy-integration', 65],
-  ['tagging', 72],
-  ['tax', 45],
-  ['work-tasks', 94],
-  ['workforce', 74],
+  ['assortment', 63],
+  ['availability', 27],
+  ['catalog', 88],
+  ['channel-publication', 34],
+  ['commerce-cart', 38],
+  ['commerce-customer-context', 98],
+  ['commerce-market-catalog', 60],
+  ['commerce-order', 50],
+  ['commerce-search', 38],
+  ['commerce-storefront-api', 41],
+  ['communications', 31],
+  ['content', 49],
+  ['crm', 78],
+  ['crm-activities', 54],
+  ['delivery', 71],
+  ['facility-operations', 76],
+  ['finance-billing', 77],
+  ['inventory', 65],
+  ['legal-agreements', 62],
+  ['merchandise', 83],
+  ['party-registry', 95],
+  ['payment', 27],
+  ['payment-term-catalog', 36],
+  ['price-group-catalog', 31],
+  ['pricing', 59],
+  ['privacy', 65],
+  ['projects', 53],
+  ['promotion', 35],
+  ['property-leasing', 66],
+  ['property-portfolio', 59],
+  ['sales-insights', 58],
+  ['sales-pipeline', 60],
+  ['storefront-registry', 24],
+  ['symmy-integration', 92],
+  ['tagging', 52],
+  ['tax', 35],
+  ['work-tasks', 71],
+  ['workforce', 59],
 ]);
 
 /** A module without a measurement counts as the median measured module. */
-export const UNMEASURED_MODULE_SECONDS = 77;
+export const UNMEASURED_MODULE_SECONDS = 59;
 
 export class BuildShardError extends Data.TaggedError('BuildShardError')<{ readonly message: string }> {}
 

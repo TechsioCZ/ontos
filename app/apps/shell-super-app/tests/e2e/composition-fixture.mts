@@ -166,6 +166,12 @@ const browserCompositionFixture = Effect.gen(function* serveBrowserComposition()
         validity: Duration.minutes(30),
       }).pipe(Effect.flatMap(validateActiveApplicationCompositionSnapshot));
     });
+  // The dev server's compile banner can precede its HTTP listener. Do not admit either owner on that signal.
+  yield* Effect.forEach(
+    ownerOrigins,
+    ({ appId, baseUrl }) => observe(new URL(`/${appId}-api/${appId}/readiness`, baseUrl).href),
+    { concurrency: 2, discard: true },
+  );
   const approved = yield* observeComposition(false);
   const encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
   const activeStorage = yield* Ref.make(encoded);

@@ -13,7 +13,7 @@ import { check } from '../scenario.ts';
 import type { Artifact, Check } from '../scenario.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun, exchange } from './e1-deployment.ts';
-import { ownerName, productsOf, visit } from './e1-pages.ts';
+import { ownerName, productsOf, visit, visitWithOwnerName } from './e1-pages.ts';
 import { pageAnswer } from './page-answer.ts';
 import { publishedPage } from './published.ts';
 
@@ -70,62 +70,83 @@ const otherFormsOf = (
 const languagePaths: AcceptanceRunner = {
   id: LANGUAGE_PATHS,
   run: Effect.fn(`E1.${LANGUAGE_PATHS}`)(function* exactLanguage(context) {
-    const artifacts: Artifact[] = [];
-    const checks: Check[] = [];
-    const paths = yield* deploymentOfRun(context, PATHS);
-    const probed = new Set<string>();
-    for (const { language } of paths.fixture.languages) {
-      const published = publishedPage(context, PATHS, { language });
-      const served = yield* visit(context, LANGUAGE_PATHS, paths, published, `the address of the language ${language}`);
-      artifacts.push(served.artifact);
-      const facts = readPage(served.response.body);
-      const name = yield* ownerName(context, paths, published);
-      const [product] = productsOf(facts);
+    const localized = Effect.gen(function* localized() {
+      const artifacts: Artifact[] = [];
+      const checks: Check[] = [];
+      const paths = yield* deploymentOfRun(context, PATHS);
+      const probed = new Set<string>();
+      for (const { language } of paths.fixture.languages) {
+        const published = publishedPage(context, PATHS, { language });
+        const [served, name] = yield* visitWithOwnerName(
+          context,
+          LANGUAGE_PATHS,
+          paths,
+          published,
+          `the address of the language ${language}`,
+        );
+        artifacts.push(served.artifact);
+        const facts = readPage(served.response.body);
+        const [product] = productsOf(facts);
+        checks.push(
+          statusIs(published.path, 200, served.response),
+          check(`${published.path} states its language`, facts.language === language, language, facts.language),
+          check(
+            `${published.path} shows the Product in that language`,
+            product?.name === name,
+            name,
+            product?.name ?? 'no Product',
+          ),
+        );
+        // The unprefixed and foreign-language forms are the same address for every language of the Storefront.
+        const forms = otherFormsOf(published, paths.fixture.languages).filter((path) => !probed.has(path));
+        for (const path of forms) {
+          probed.add(path);
+        }
+        const others = yield* Effect.forEach(
+          forms,
+          (path) => ask(context, LANGUAGE_PATHS, paths, published.host, { path }, 'another form of the path'),
+          { concurrency: 'unbounded', discard: false },
+        );
+        for (const [index, other] of others.entries()) {
+          artifacts.push(other.artifact);
+          checks.push(statusIs(forms[index] ?? '', 404, other.response));
+        }
+      }
+      return { artifacts, checks };
+    });
+    const singleLanguage = Effect.gen(function* singleLanguage() {
+      const artifacts: Artifact[] = [];
+      const checks: Check[] = [];
+      const single = yield* deploymentOfRun(context, SINGLE);
+      const only = publishedPage(context, SINGLE);
+      const unprefixed = yield* visit(context, LANGUAGE_PATHS, single, only, 'the single language, without a prefix');
+      artifacts.push(unprefixed.artifact);
+      const { language } = readPage(unprefixed.response.body);
       checks.push(
-        statusIs(published.path, 200, served.response),
-        check(`${published.path} states its language`, facts.language === language, language, facts.language),
-        check(
-          `${published.path} shows the Product in that language`,
-          product?.name === name,
-          name,
-          product?.name ?? 'no Product',
-        ),
+        statusIs(only.path, 200, unprefixed.response),
+        check('the single language states itself', language === only.language, only.language, language),
       );
-      // The unprefixed and foreign-language forms are the same address for every language of the Storefront.
-      const forms = otherFormsOf(published, paths.fixture.languages).filter((path) => !probed.has(path));
-      for (const path of forms) {
-        probed.add(path);
-      }
-      const others = yield* Effect.forEach(
-        forms,
-        (path) => ask(context, LANGUAGE_PATHS, paths, published.host, { path }, 'another form of the path'),
-        { concurrency: 'unbounded', discard: false },
+      const prefixed = `/${only.language}${only.path}`;
+      // A redundant prefix of the single language is a spelling of the address, so it is moved to it, not answered.
+      const redundant = yield* ask(
+        context,
+        LANGUAGE_PATHS,
+        single,
+        only.host,
+        { path: prefixed },
+        'a redundant prefix',
       );
-      for (const [index, other] of others.entries()) {
-        artifacts.push(other.artifact);
-        checks.push(statusIs(forms[index] ?? '', 404, other.response));
-      }
-    }
-    const single = yield* deploymentOfRun(context, SINGLE);
-    const only = publishedPage(context, SINGLE);
-    const unprefixed = yield* visit(context, LANGUAGE_PATHS, single, only, 'the single language, without a prefix');
-    artifacts.push(unprefixed.artifact);
-    const { language } = readPage(unprefixed.response.body);
-    checks.push(
-      statusIs(only.path, 200, unprefixed.response),
-      check('the single language states itself', language === only.language, only.language, language),
-    );
-    const prefixed = `/${only.language}${only.path}`;
-    // A redundant prefix of the single language is a spelling of the address, so it is moved to it, not answered.
-    const redundant = yield* ask(context, LANGUAGE_PATHS, single, only.host, { path: prefixed }, 'a redundant prefix');
-    artifacts.push(redundant.artifact);
-    const location = headerValue(redundant.response, 'location') ?? 'none';
-    const destination = `https://${only.host}${only.path}`;
-    checks.push(
-      statusIs(prefixed, 308, redundant.response),
-      check(`${prefixed} leads to the unprefixed address`, location === destination, destination, location),
-    );
-    return { artifacts, checks };
+      artifacts.push(redundant.artifact);
+      const location = headerValue(redundant.response, 'location') ?? 'none';
+      const destination = `https://${only.host}${only.path}`;
+      checks.push(
+        statusIs(prefixed, 308, redundant.response),
+        check(`${prefixed} leads to the unprefixed address`, location === destination, destination, location),
+      );
+      return { artifacts, checks };
+    });
+    const [paths, single] = yield* Effect.all([localized, singleLanguage], { concurrency: 2 });
+    return { artifacts: [...paths.artifacts, ...single.artifacts], checks: [...paths.checks, ...single.checks] };
   }),
 };
 

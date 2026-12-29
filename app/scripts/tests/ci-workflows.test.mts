@@ -19,7 +19,7 @@ import { Array as EffectArray, Config, Effect, Order, Result, Schema } from 'eff
 import { expect, it } from 'effect-rstest';
 import { parse } from 'yaml';
 
-import { SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { SHELL_CART_TASKS, SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import { filterPaths } from '../plan-ci-checks.mts';
 import {
@@ -147,9 +147,13 @@ const readGateWorkflow = () => {
   expect(matrixReference(Schema.decodeUnknownSync(Schema.String)(stageMatrix['shard']))).toEqual(
     planReference('stageUnits'),
   );
+  const stageCount = Schema.decodeUnknownSync(Schema.Int)(record(stageUnits['env'])['SHARDS']);
   jobs[STAGE_UNITS_JOB] = {
     ...stageUnits,
-    strategy: { ...stageStrategy, matrix: { ...stageMatrix, shard: [0, 1, 2, 3, 4, 5, 6] } },
+    strategy: {
+      ...stageStrategy,
+      matrix: { ...stageMatrix, shard: Array.from({ length: stageCount }, (_, index) => index) },
+    },
   };
   // Lint always runs the same three whole-tree slices, independent of the package plan.
   const lint = record(jobs['format-and-lint']);
@@ -931,10 +935,11 @@ const WHOLE_PROOFS = [
   'whole:party-worker',
   'whole:retail-profile-atomicity',
   'whole:shell-agent-entities-replay',
-  ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
+  ...SHELL_CART_TASKS.map((task) => `whole:${task}`),
   'whole:shell-hosted-native',
   'whole:reviewed-people-apply',
   'whole:retail-search-metrics',
+  'whole:retail-search-metrics-rest',
 ];
 /** These tasks start `serve-units` on the checked-in topology ports and cannot share a runner with each other. */
 const HOSTED_PORT_PROOFS = new Set([

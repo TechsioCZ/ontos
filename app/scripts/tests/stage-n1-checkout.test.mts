@@ -18,6 +18,8 @@ const scope = {
   marketId: 'stage',
   tenantId: '22222222-2222-4222-8222-222222222222',
 } satisfies (typeof CheckoutRequestSchema.Type)['scope'];
+const quotedProducts = (input: typeof CartQuoteRequestSchema.Type) =>
+  input.lines.map((line) => line.productId).join(',');
 const CART_PATH = '/api/cart-quote';
 const CHECKOUT_PATH = '/api/checkout';
 const STATUS_PATH = '/api/checkout/status';
@@ -269,18 +271,20 @@ it.layer(NodeServices.layer)((suite) => {
     }),
   );
 
+  // Rstest runs adjacent concurrent cases together. Pair only the four full Playwright waits;
+  // each probe still owns its server, browser process, evidence directory and cleanup scope.
   for (const scenario of [
     { mode: 'sequence', status: 0 },
     { mode: UNKNOWN_FIRST, status: 0 },
     { mode: ALL_UNKNOWN, status: 3 },
-    { mode: UNKNOWN_MISSING_ADD, status: 1 },
+    { mode: UNKNOWN_MISSING_ADD, status: 1, waitsForTimeout: true },
+    { mode: 'dead-cart', status: 1, waitsForTimeout: true },
     { mode: 'limited', status: 0 },
     { mode: 'no-stock-label', status: 0 },
     { mode: 'no-price-first', status: 0 },
     { mode: 'below-minimum-first', status: 0 },
     { mode: ALL_NO_PRICE, status: 3 },
     { mode: ALL_BELOW_MINIMUM, status: 3 },
-    { mode: 'dead-cart', status: 1 },
     { mode: 'missing-quote-status', status: 1 },
     { mode: 'missing-quote-line-total', status: 1 },
     { mode: NEGATIVE_QUOTE_LINE_TOTAL, status: 1 },
@@ -292,13 +296,14 @@ it.layer(NodeServices.layer)((suite) => {
     { mode: 'kept', status: 0 },
     { mode: 'page-cap', status: 3 },
     { mode: PRODUCT_CAP, status: 3 },
-    { mode: 'dead-add', status: 1 },
-    { mode: 'missing-add', status: 1 },
+    { mode: 'dead-add', status: 1, waitsForTimeout: true },
+    { mode: 'missing-add', status: 1, waitsForTimeout: true },
     { mode: 'duplicate-add', status: 1 },
     { mode: 'hydrating', status: 0 },
     { mode: 'no-shipping', status: 1 },
   ]) {
-    suite.effect(`drives the real probe over local HTTP: ${scenario.mode}`, () =>
+    const runProbe = scenario.waitsForTimeout === true ? suite.effect.concurrent : suite.effect;
+    runProbe(`drives the real probe over local HTTP: ${scenario.mode}`, ({ expect: expectProbe }) =>
       Effect.gen(function* localCheckoutProbe() {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped();
@@ -311,7 +316,7 @@ it.layer(NodeServices.layer)((suite) => {
             const body = yield* request.json;
             if (url.pathname === CART_PATH) {
               const input = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(body);
-              const id = input.lines.map((line) => line.productId).join(',');
+              const id = quotedProducts(input);
               posts.push({ path: url.pathname, selection: id });
               if (scenario.mode === CART_SENTINEL_MODE) {
                 return HttpServerResponse.text(sentinel, { status: 502 });
@@ -333,7 +338,7 @@ it.layer(NodeServices.layer)((suite) => {
             }
             const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(body);
             posts.push({ path: url.pathname, selection: input.shippingMethod });
-            expect(input.mode).toBe('quote');
+            expectProbe(input.mode).toBe('quote');
             if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
               return corruptCheckoutResponse({ unexpected: sentinel });
             }
@@ -381,58 +386,58 @@ it.layer(NodeServices.layer)((suite) => {
             extendEnv: true,
           }),
         );
-        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(scenario.status);
+        expectProbe(result.status, `${result.stdout}\n${result.stderr}`).toBe(scenario.status);
         const files = yield* fs.readDirectory(directory);
-        expect(files).not.toContain('placement-storage.json');
-        expect(`${result.stdout}\n${result.stderr}`).not.toContain(sentinel);
+        expectProbe(files).not.toContain('placement-storage.json');
+        expectProbe(`${result.stdout}\n${result.stderr}`).not.toContain(sentinel);
         const contents = yield* Effect.all(files.map((name) => fs.readFileString(path.join(directory, name))));
-        expect(contents.join('\n')).not.toContain(sentinel);
+        expectProbe(contents.join('\n')).not.toContain(sentinel);
         const summary = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
           yield* fs.readFileString(path.join(directory, RESULT_FILE)),
         );
         if (scenario.status === 0) {
-          expect(summary).toMatchObject({
+          expectProbe(summary).toMatchObject({
             coverage: scenario.mode === 'kept' ? 'currently-served-n1-build' : 'packaged-n1-build',
             state: 'passed',
           });
-          expect(posts).toEqual([
+          expectProbe(posts).toEqual([
             ...(skippedFirst.has(scenario.mode) ? [] : [{ path: CART_PATH, selection: 'first' }]),
             { path: CART_PATH, selection: 'second' },
             { path: CHECKOUT_PATH, selection: 'PPL' },
             { path: CHECKOUT_PATH, selection: 'OSOBNI_ODBER' },
           ]);
         } else if (scenario.status === 3) {
-          expect(summary).toMatchObject({ state: 'no-purchasable-fixture' });
+          expectProbe(summary).toMatchObject({ state: 'no-purchasable-fixture' });
         } else {
-          expect(summary).toMatchObject({ state: 'quote-broken' });
+          expectProbe(summary).toMatchObject({ state: 'quote-broken' });
         }
         if (scenario.mode === CART_SENTINEL_MODE) {
-          expect(posts).toEqual([{ path: CART_PATH, selection: 'first' }]);
+          expectProbe(posts).toEqual([{ path: CART_PATH, selection: 'first' }]);
         }
         if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
-          expect(posts).toEqual([
+          expectProbe(posts).toEqual([
             { path: CART_PATH, selection: 'first' },
             { path: CART_PATH, selection: 'second' },
             { path: CHECKOUT_PATH, selection: 'PPL' },
           ]);
         }
         if (scenario.mode === 'mismatch') {
-          expect(posts).toEqual([]);
+          expectProbe(posts).toEqual([]);
         }
         if (skippedFirst.has(scenario.mode) && scenario.status === 0) {
-          expect(visited).toContain('/cs/produkt/first');
-          expect(visited).toContain(SECOND_PRODUCT);
+          expectProbe(visited).toContain('/cs/produkt/first');
+          expectProbe(visited).toContain(SECOND_PRODUCT);
         }
         if ([ALL_UNKNOWN, UNKNOWN_MISSING_ADD].includes(scenario.mode)) {
-          expect(posts).toEqual([]);
+          expectProbe(posts).toEqual([]);
         }
         if (scenario.mode === 'page-cap') {
-          expect(visited.filter((pathname) => pathname !== '/cs')).toHaveLength(50);
-          expect(posts).toEqual([]);
+          expectProbe(visited.filter((pathname) => pathname !== '/cs')).toHaveLength(50);
+          expectProbe(posts).toEqual([]);
         }
         if (scenario.mode === PRODUCT_CAP) {
-          expect(visited.filter((pathname) => pathname.startsWith('/cs/produkt/'))).toHaveLength(25);
-          expect(posts).toEqual([]);
+          expectProbe(visited.filter((pathname) => pathname.startsWith('/cs/produkt/'))).toHaveLength(25);
+          expectProbe(posts).toEqual([]);
         }
         return yield* Effect.void;
       }),

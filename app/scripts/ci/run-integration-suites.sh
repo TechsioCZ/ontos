@@ -115,14 +115,18 @@ party_migrations=(
 # The three Guest pricing journeys alone took 520 s before the Lines worlds started in the same 720 s
 # shard. Keep these long, independently composed files out of the hash draw and under the same supervisor.
 cart_worlds=(
+  cart-lost-reply-guest
   cart-price-confirmation-guest
+  cart-price-confirmation-signed-in
   cart-pricing-journeys-guest
   cart-pricing-journeys-lines
   cart-resilience-owner-faults
   commerce-storefront-cart-browser
+  commerce-storefront-cart-buyer-browser
   commerce-storefront-cart-permissions-browser
   commerce-storefront-cart-recovery-browser
   commerce-storefront-cart-signin-browser
+  commerce-storefront-cart-w68-browser
 )
 excluding() {
   excluded=()
@@ -133,8 +137,40 @@ if [[ "${1:-}" == --execute ]]; then
   task="${2:?}"
   set --
   if [[ -n "${ONTOS_INTEGRATION_EVENTS:-}" ]]; then set -- --config "$PWD/scripts/ci/gate.mts"; fi
+  # Split independent cases by a prefix and its complement: new cases always run. Browser hosts
+  # register one test each, so partition their journeys instead, inside this task's process only.
+  unset ONTOS_CART_BROWSER_ONLY
+  prefix=''
+  case "${task%-rest}" in
+    whole:shell-cart-price-confirmation-signed-in) prefix='[^>]+ > Retail Customer > ' ;;
+    whole:shell-cart-pricing-journeys-guest) prefix='[^>]+ > Guest > moves a Quantity Tier ' ;;
+    whole:shell-cart-pricing-journeys-lines) prefix='[^>]+ > Guest > moves the price ' ;;
+    whole:shell-cart-resilience-owner-faults) prefix='[^>]+ > owner faults > Retail Customer:' ;;
+    whole:retail-search-metrics) prefix='E5/I4: signed Retail price,' ;;
+  esac
+  if [[ -n "$prefix" ]]; then
+    if [[ "$task" == *-rest ]]; then set -- -t "^(?!$prefix)" "$@"; else set -- -t "^$prefix" "$@"; fi
+  fi
+  case "$task" in
+    whole:shell-commerce-storefront-cart-signin-browser)
+      export ONTOS_CART_BROWSER_ONLY=i2.signin.enrollment,i2.signin.lifecycle,i2.signin.transfer-empty,i2.signin.old-session ;;
+    whole:shell-commerce-storefront-cart-signin-browser-rest)
+      export ONTOS_CART_BROWSER_ONLY=i2.signin.second-device,i2.signin.old-tab,i2.signin.inactivity ;;
+    whole:shell-commerce-storefront-cart-permissions-browser)
+      export ONTOS_CART_BROWSER_ONLY=i2.signin.rights ;;
+    whole:shell-commerce-storefront-cart-permissions-browser-rest)
+      export ONTOS_CART_BROWSER_ONLY=i2.signin.revoked-write-reply,i2.signin.transfer-keep,i2.signin.transfer-use-guest,i2.signin.no-role,i2.signin.binding-revoked ;;
+    whole:shell-commerce-storefront-cart-w68-browser)
+      export ONTOS_CART_BROWSER_ONLY=i3.guest-price-change,i3.guest-voucher ;;
+    whole:shell-commerce-storefront-cart-w68-browser-rest)
+      export ONTOS_CART_BROWSER_ONLY=i3.guest-held-cart-change,i3.guest-quantity-normalization,i4.guest-inactivity-30d,i4.guest-session-ended,i4.guest-concurrent-first-adds,i4.guest-idempotency-7d ;;
+    whole:shell-commerce-storefront-cart-buyer-browser)
+      export ONTOS_CART_BROWSER_ONLY='=i2.buyer,i2.buyer-foreign,i2.buyer-rights' ;;
+    whole:shell-commerce-storefront-cart-buyer-browser-rest)
+      export ONTOS_CART_BROWSER_ONLY=i2.buyer-pair,i2.buyer-revoke ;;
+  esac
   for world in "${cart_worlds[@]}"; do
-    if [[ "$task" == "whole:shell-$world" ]]; then
+    if [[ "${task%-rest}" == "whole:shell-$world" ]]; then
       exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
         mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
         "tests/integration/$world.test.ts" --pool.maxWorkers 1 "$@"
@@ -187,7 +223,7 @@ if [[ "${1:-}" == --execute ]]; then
     whole:pricing-routes)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/symmy-c14-pricing-routes-conformance.test.mts --pool.maxWorkers 1 "$@" ;;
-    whole:retail-search-metrics)
+    whole:retail-search-metrics|whole:retail-search-metrics-rest)
       exec mise exec -- pnpm exec rstest --project integration \
         scripts/integration/commerce-search-metrics.test.mts --pool.maxWorkers 1 "$@" ;;
     whole:migrator-owner-access)
@@ -357,7 +393,7 @@ status=0
 # Retail search hit its 10 s request deadline alongside other owners when a new file shifted its root shard.
 # The native Retail profile rollback twice overran 30 s beside Core's concurrent publication processes.
 # Give the file its own turn, independent of the shard its name would otherwise select.
-exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics whole:retail-profile-atomicity)
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 whole:reviewed-people-apply whole:retail-search-metrics whole:retail-search-metrics-rest whole:retail-profile-atomicity)
 # Demo mixes Shell shards with owner tasks. Run Shell worlds alone after the exclusive proofs: two Cart
 # worlds can exhaust a 16 GB runner. Only the remaining owner tasks may use both lanes.
 shell_tasks=()

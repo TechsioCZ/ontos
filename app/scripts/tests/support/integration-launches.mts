@@ -22,7 +22,10 @@ export const recordIntegrationLaunches = (executor: string, tasks: readonly stri
     symlinkSync('/bin/bash', path.join(root, 'bash'));
     const stub = (name: string, body: string) =>
       writeFileSync(path.join(root, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
-    stub('mise', `printf '%s\\0' "$@" >> "$OUTPUT"\nexit 17`);
+    stub(
+      'mise',
+      `printf '%s\\0' "$@" >> "$OUTPUT"\nprintf '%s' "\${ONTOS_CART_BROWSER_ONLY:-}" > "$OUTPUT.journeys"\nexit 17`,
+    );
     stub('setsid', 'exec "$@"');
     stub(
       'timeout',
@@ -35,6 +38,7 @@ exec "$@"`,
     return tasks.map((task) => {
       writeFileSync(output, '');
       writeFileSync(`${output}.duration`, '');
+      writeFileSync(`${output}.journeys`, '');
       const result = spawnSync('/bin/bash', [script, '--task', task], {
         cwd: root,
         env: { ONTOS_CI_WORKER_SLOT: '0', OUTPUT: output, PATH: root },
@@ -42,6 +46,7 @@ exec "$@"`,
       });
       return {
         duration: readFileSync(`${output}.duration`, 'utf-8'),
+        journeys: readFileSync(`${output}.journeys`, 'utf-8'),
         status: result.status,
         stderr: String(result.stderr),
         task,

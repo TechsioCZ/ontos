@@ -133,7 +133,12 @@ export const startOwnerProcess = Effect.fn('OwnerProcesses.start')(function* sta
           type: 'input',
         },
       },
-      env: { APP_ENV_PATH: '/dev/null', ...env },
+      // Restarts may reuse compiled code, never the parent's environment or a different test's cache.
+      env: {
+        APP_ENV_PATH: '/dev/null',
+        ...env,
+        NODE_COMPILE_CACHE: path.join(path.dirname(bundle.outfile), 'compile-cache'),
+      },
       extendEnv: false,
     }),
   );

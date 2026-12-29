@@ -8,7 +8,7 @@ import type { Artifact, Check } from '../scenario.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { textPageOf, visitText } from './e1-content.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
-import { ownerName, visit } from './e1-pages.ts';
+import { visitWithOwnerName } from './e1-pages.ts';
 import { show, statusIs } from './observe.ts';
 import { publishedPage } from './published.ts';
 
@@ -124,8 +124,7 @@ const structuredFacts = Effect.fn('E1.E1-10.facts')(function* structuredFacts(co
 
   const deployment = yield* deploymentOfRun(context, MULTI);
   const page = publishedPage(context, MULTI, { language: 'cs' });
-  const product = yield* visit(context, ROW, deployment, page, 'the path to a Product');
-  const name = yield* ownerName(context, deployment, page);
+  const [product, name] = yield* visitWithOwnerName(context, ROW, deployment, page, 'the path to a Product');
   artifacts.push(product.artifact);
   const { jsonLd } = readPage(product.response.body);
   checks.push(

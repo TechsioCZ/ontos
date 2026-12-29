@@ -6,7 +6,7 @@ import { check } from '../scenario.ts';
 import type { Artifact, Check } from '../scenario.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
-import { ownerName, productsOf, visit } from './e1-pages.ts';
+import { productsOf, visit, visitWithOwnerName } from './e1-pages.ts';
 import { ask, holdsNone, locationIs, show, statusIs } from './observe.ts';
 import { selectedPurchase } from './page-answer.ts';
 import { publishedPage } from './published.ts';
@@ -50,10 +50,15 @@ const exactLanguage: AcceptanceRunner = {
     const mark = context.ownerCalls().length;
     for (const { language } of paths.fixture.languages) {
       const published = publishedPage(context, PATHS, { language });
-      const served = yield* visit(context, 'E1-04', paths, published, `the address of the language ${language}`);
+      const [served, name] = yield* visitWithOwnerName(
+        context,
+        'E1-04',
+        paths,
+        published,
+        `the address of the language ${language}`,
+      );
       artifacts.push(served.artifact);
       const facts = readPage(served.response.body);
-      const name = yield* ownerName(context, paths, published);
       const [product] = productsOf(facts);
       checks.push(
         statusIs(published.path, 200, served.response),
@@ -84,19 +89,29 @@ const exactLanguage: AcceptanceRunner = {
     const multi = yield* deploymentOfRun(context, MULTI);
     const czech = yield* textPage(context, 'missingLanguage', 'cs');
     const slovak = yield* textPage(context, 'missingLanguage', 'sk');
-    const present = yield* ask(context, 'E1-04', multi, czech.host, { path: czech.path }, 'a Czech-only text in Czech');
-    const absent = yield* ask(context, 'E1-04', multi, slovak.host, { path: slovak.path }, 'the same text in Slovak');
+    const single = yield* deploymentOfRun(context, SINGLE);
+    const only = publishedPage(context, SINGLE);
+    const prefixed = `/${only.language}${only.path}`;
+    const [present, unprefixed] = yield* Effect.all(
+      [
+        ask(context, 'E1-04', multi, czech.host, { path: czech.path }, 'a Czech-only text in Czech'),
+        visit(context, 'E1-04', single, only, 'the single language, without a prefix'),
+      ],
+      { concurrency: 2 },
+    );
+    const [absent, redundant] = yield* Effect.all(
+      [
+        ask(context, 'E1-04', multi, slovak.host, { path: slovak.path }, 'the same text in Slovak'),
+        ask(context, 'E1-04', single, only.host, { path: prefixed }, 'a redundant prefix'),
+      ],
+      { concurrency: 2 },
+    );
     artifacts.push(present.artifact, absent.artifact);
     checks.push(
       statusIs(czech.path, 200, present.response),
       statusIs(slovak.path, 404, absent.response),
       holdsNone('the Slovak answer', absent.response, ['Jen česky']),
     );
-    const single = yield* deploymentOfRun(context, SINGLE);
-    const only = publishedPage(context, SINGLE);
-    const unprefixed = yield* visit(context, 'E1-04', single, only, 'the single language, without a prefix');
-    const prefixed = `/${only.language}${only.path}`;
-    const redundant = yield* ask(context, 'E1-04', single, only.host, { path: prefixed }, 'a redundant prefix');
     artifacts.push(unprefixed.artifact, redundant.artifact);
     checks.push(
       statusIs(only.path, 200, unprefixed.response),

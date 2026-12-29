@@ -363,63 +363,75 @@ const writeContents = Effect.fn('AcceptanceWorld.writeContents')(function* write
     { allowed: true, expectedVersion: 0, host: new URL(externalGuide).host },
     ChangeExternalDomainResultSchema,
   );
-  const published = yield* writePage(writer, 'published', 'O nás', ['cs', 'sk'], 'PUBLISHED');
-  const missingLanguage = yield* writePage(writer, 'missingLanguage', 'Jen česky', ['cs'], 'PUBLISHED');
-  const draft = yield* writePage(writer, 'draft', 'Rozpracováno', ['cs'], 'DRAFT');
-  const withdrawn = yield* writePage(writer, 'withdrawn', 'Stažený text', ['cs'], 'WITHDRAWN');
-  const changing = yield* writePage(writer, 'changing', 'Měnící se text', ['cs'], 'PUBLISHED');
-  const notices = yield* writeNotices(writer);
-  const scoped = yield* writeScopedNotices(writer);
-  yield* writeText(writer, {
-    document: () =>
-      collectionDocument({
-        contentLink: { resourceId: published.contentId, tenantId, useKey: contentUseKeys.published },
-        hiddenProductId,
-        productId: linkedProductId,
-        tenantId,
-        title: collectionTitle,
+  // Separate texts have disjoint revision and selection keys. Keep each text's Actions in order, and publish
+  // the collection and article only after the page and both named blocks they reference are ready.
+  const { changing, draft, hostile, missingLanguage, notices, published, scoped, story, withdrawn } = yield* Effect.all(
+    {
+      changing: writePage(writer, 'changing', 'Měnící se text', ['cs'], 'PUBLISHED'),
+      draft: writePage(writer, 'draft', 'Rozpracováno', ['cs'], 'DRAFT'),
+      hostile: writeText(writer, {
+        document: hostileDocument,
+        kind: 'ARTICLE',
+        languages: ['cs'],
+        name: contentUseKeys.hostile,
+        selections: [{ languages: ['cs'], useKey: contentUseKeys.hostile }],
+        until: 'PUBLISHED',
       }),
-    kind: 'COLLECTION',
-    languages: ['cs'],
-    name: COLLECTION_USE_KEY,
-    selections: [{ languages: ['cs'], useKey: COLLECTION_USE_KEY }],
-    until: 'PUBLISHED',
-  });
-  const article = yield* writeText(writer, {
-    document: () =>
-      articleDocument({
-        contentLink: { resourceId: published.contentId, tenantId, useKey: contentUseKeys.published },
-        placedVariantId: notices.placed.variantId,
-        productId: linkedProductId,
-        tenantId,
-        unplacedVariantId: notices.unplaced.variantId,
+      missingLanguage: writePage(writer, 'missingLanguage', 'Jen česky', ['cs'], 'PUBLISHED'),
+      notices: writeNotices(writer),
+      published: writePage(writer, 'published', 'O nás', ['cs', 'sk'], 'PUBLISHED'),
+      scoped: writeScopedNotices(writer),
+      withdrawn: writePage(writer, 'withdrawn', 'Stažený text', ['cs'], 'WITHDRAWN'),
+      // One text with two uses that select different languages: its page is Czech only, its footer is Czech and Slovak.
+      story: writeText(writer, {
+        document: (language) => plainDocument('Náš příběh', language),
+        kind: 'PAGE',
+        languages: ['cs', 'sk'],
+        name: contentUseKeys.story,
+        selections: [
+          { languages: ['cs'], useKey: contentUseKeys.story },
+          { languages: ['cs', 'sk'], useKey: STORY_FOOTER_USE_KEY },
+        ],
+        until: 'PUBLISHED',
       }),
-    kind: 'ARTICLE',
-    languages: ['cs'],
-    name: contentUseKeys.article,
-    selections: [{ languages: ['cs'], useKey: contentUseKeys.article }],
-    until: 'PUBLISHED',
-  });
-  const hostile = yield* writeText(writer, {
-    document: hostileDocument,
-    kind: 'ARTICLE',
-    languages: ['cs'],
-    name: contentUseKeys.hostile,
-    selections: [{ languages: ['cs'], useKey: contentUseKeys.hostile }],
-    until: 'PUBLISHED',
-  });
-  // One text with two uses that select different languages: its page is Czech only, its footer is Czech and Slovak.
-  const story = yield* writeText(writer, {
-    document: (language) => plainDocument('Náš příběh', language),
-    kind: 'PAGE',
-    languages: ['cs', 'sk'],
-    name: contentUseKeys.story,
-    selections: [
-      { languages: ['cs'], useKey: contentUseKeys.story },
-      { languages: ['cs', 'sk'], useKey: STORY_FOOTER_USE_KEY },
-    ],
-    until: 'PUBLISHED',
-  });
+    },
+    { concurrency: 3 },
+  );
+  const { article } = yield* Effect.all(
+    {
+      article: writeText(writer, {
+        document: () =>
+          articleDocument({
+            contentLink: { resourceId: published.contentId, tenantId, useKey: contentUseKeys.published },
+            placedVariantId: notices.placed.variantId,
+            productId: linkedProductId,
+            tenantId,
+            unplacedVariantId: notices.unplaced.variantId,
+          }),
+        kind: 'ARTICLE',
+        languages: ['cs'],
+        name: contentUseKeys.article,
+        selections: [{ languages: ['cs'], useKey: contentUseKeys.article }],
+        until: 'PUBLISHED',
+      }),
+      collection: writeText(writer, {
+        document: () =>
+          collectionDocument({
+            contentLink: { resourceId: published.contentId, tenantId, useKey: contentUseKeys.published },
+            hiddenProductId,
+            productId: linkedProductId,
+            tenantId,
+            title: collectionTitle,
+          }),
+        kind: 'COLLECTION',
+        languages: ['cs'],
+        name: COLLECTION_USE_KEY,
+        selections: [{ languages: ['cs'], useKey: COLLECTION_USE_KEY }],
+        until: 'PUBLISHED',
+      }),
+    },
+    { concurrency: 2 },
+  );
   return {
     changing,
     contents: {

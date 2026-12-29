@@ -75,6 +75,8 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   // Every server's output reaches the job log, so a failed browser test is traced to the server's logged cause.
+  // Playwright launches these in order. Let the next build start at each remote's first compile while its BFF
+  // initializes. The URLs still reject existing servers; the fixture requires both HTTP probes before publishing R1.
   webServer: [
     {
       command: 'pnpm dev',
@@ -86,6 +88,7 @@ export default defineConfig({
       reuseExistingServer: false,
       stdout: 'pipe',
       url: 'http://127.0.0.1:4102/party-registry-api/party-registry/readiness',
+      wait: { stdout: /Local:\s+http:\/\/localhost:4102\//u },
     },
     {
       command: 'pnpm dev',
@@ -97,6 +100,7 @@ export default defineConfig({
       reuseExistingServer: false,
       stdout: 'pipe',
       url: 'http://127.0.0.1:4110/inventory-api/inventory/readiness',
+      wait: { stdout: /Local:\s+http:\/\/localhost:4110\//u },
     },
     {
       command: 'pnpm dev',

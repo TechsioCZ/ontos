@@ -9,17 +9,31 @@
 export const taskDirectory = (task: string) =>
   /^\.\/(?<directory>[a-z0-9-]+(?:\/[a-z0-9-]+)*)(?:#\d+\/\d+)?$/u.exec(task)?.groups?.['directory'];
 
-/** File stems for the long Cart worlds run separately from Shell's numbered shards. */
-export const SHELL_CART_WORLDS = [
-  'cart-price-confirmation-guest',
+/** Each partition runs in its own workspace: the two halves write evidence at the same path. */
+export const SHELL_CART_SPLITS = [
+  'cart-price-confirmation-signed-in',
   'cart-pricing-journeys-guest',
   'cart-pricing-journeys-lines',
   'cart-resilience-owner-faults',
-  'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-buyer-browser',
   'commerce-storefront-cart-permissions-browser',
-  'commerce-storefront-cart-recovery-browser',
   'commerce-storefront-cart-signin-browser',
+  'commerce-storefront-cart-w68-browser',
 ] as const;
+
+/** File stems for the long Cart worlds run separately from Shell's numbered shards. */
+export const SHELL_CART_WORLDS = [
+  ...SHELL_CART_SPLITS,
+  'cart-lost-reply-guest',
+  'cart-price-confirmation-guest',
+  'commerce-storefront-cart-browser',
+  'commerce-storefront-cart-recovery-browser',
+] as const;
+
+export const SHELL_CART_TASKS = [
+  ...SHELL_CART_WORLDS.map((world) => `shell-${world}`),
+  ...SHELL_CART_SPLITS.map((world) => `shell-${world}-rest`),
+];
 
 /** Each whole proof scripts/ci/run-integration-suites.sh knows, by its task name after `whole:`. */
 const WHOLE_TASKS = new Set([
@@ -29,11 +43,12 @@ const WHOLE_TASKS = new Set([
   'customer-roundtrip',
   'pricing-routes',
   'retail-search-metrics',
+  'retail-search-metrics-rest',
   'privacy',
   'privacy-recovery',
   'pricing',
   'shell-agent-entities-replay',
-  ...SHELL_CART_WORLDS.map((world) => `shell-${world}`),
+  ...SHELL_CART_TASKS,
   'shell-hosted-native',
   'reviewed-people-apply',
   'storefront-acceptance',

@@ -7,6 +7,7 @@ import {
 } from '../../../../../../packages/commerce-storefront-api-contracts/src/products.ts';
 import { during, productRequests } from '../../commerce-storefront-world.ts';
 import { atBarrier } from '../concurrency.ts';
+import type { StartedDeployment } from '../deployments.ts';
 import { answeringOwner, delayedOwner } from '../faults.ts';
 import { rawRequest } from '../raw-http.ts';
 import { timed } from '../recorder.ts';
@@ -203,50 +204,58 @@ const h01: AcceptanceRunner = {
 const h02: AcceptanceRunner = {
   id: 'H-02',
   run: Effect.fn('Harness.H-02')(function* h02(context) {
-    const artifacts: Artifact[] = [];
-    const checks: Check[] = [];
-    const ports = new Set<number>();
-    for (const deployment of context.deployments) {
-      ports.add(deployment.port);
-      const foreign = context.deployments.find(({ fixture }) => fixture.id !== deployment.fixture.id)?.fixture.hosts[0];
-      for (const host of deployment.fixture.hosts) {
-        const { path } = publishedPage(context, deployment.fixture.id, { host });
-        const request = { host: deployment.hostHeader(host), path, port: deployment.port };
-        const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
-        artifacts.push(
-          yield* context.recorder.recordRaw('H-02', request, response, {
-            caller: 'the harness, with no credential',
-            note: `${deployment.fixture.id} answers under its own host ${host}`,
-          }),
-        );
-        checks.push(
-          check(
-            `${deployment.fixture.id} serves its own host ${host}`,
-            response.status === 200,
-            '200',
-            String(response.status),
-          ),
-        );
-      }
-      if (foreign !== undefined) {
-        const request = { host: deployment.hostHeader(foreign), path: '/', port: deployment.port };
-        const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
-        artifacts.push(
-          yield* context.recorder.recordRaw('H-02', request, response, {
-            caller: 'the harness, with no credential',
-            note: `${deployment.fixture.id} is asked for ${foreign}, a host of another deployment`,
-          }),
-        );
-        checks.push(
-          check(
-            `${deployment.fixture.id} refuses ${foreign}, a host its own profile does not approve`,
-            response.status === 404,
-            '404',
-            String(response.status),
-          ),
-        );
-      }
-    }
+    // Different deployments have different owner Principals; requests on the same port stay sequential.
+    const observations = yield* Effect.forEach(
+      context.deployments,
+      Effect.fnUntraced(function* probe(deployment: StartedDeployment) {
+        const artifacts: Artifact[] = [];
+        const checks: Check[] = [];
+        const foreign = context.deployments.find(({ fixture }) => fixture.id !== deployment.fixture.id)?.fixture
+          .hosts[0];
+        for (const host of deployment.fixture.hosts) {
+          const { path } = publishedPage(context, deployment.fixture.id, { host });
+          const request = { host: deployment.hostHeader(host), path, port: deployment.port };
+          const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
+          artifacts.push(
+            yield* context.recorder.recordRaw('H-02', request, response, {
+              caller: 'the harness, with no credential',
+              note: `${deployment.fixture.id} answers under its own host ${host}`,
+            }),
+          );
+          checks.push(
+            check(
+              `${deployment.fixture.id} serves its own host ${host}`,
+              response.status === 200,
+              '200',
+              String(response.status),
+            ),
+          );
+        }
+        if (foreign !== undefined) {
+          const request = { host: deployment.hostHeader(foreign), path: '/', port: deployment.port };
+          const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
+          artifacts.push(
+            yield* context.recorder.recordRaw('H-02', request, response, {
+              caller: 'the harness, with no credential',
+              note: `${deployment.fixture.id} is asked for ${foreign}, a host of another deployment`,
+            }),
+          );
+          checks.push(
+            check(
+              `${deployment.fixture.id} refuses ${foreign}, a host its own profile does not approve`,
+              response.status === 404,
+              '404',
+              String(response.status),
+            ),
+          );
+        }
+        return { artifacts, checks };
+      }),
+      { concurrency: 3 },
+    );
+    const artifacts = observations.flatMap((observed) => observed.artifacts);
+    const checks = observations.flatMap((observed) => observed.checks);
+    const ports = new Set(context.deployments.map(({ port }) => port));
     checks.push(
       check(
         'every deployment is its own process on its own port',
@@ -364,7 +373,6 @@ const h04: AcceptanceRunner = {
   id: 'H-04',
   run: Effect.fn('Harness.H-04')(function* h04(context) {
     const { acceptance, deployments, recorder } = context;
-    const artifacts: Artifact[] = [];
     const checks: Check[] = [];
     const probe = `canary-${globalThis.crypto.randomUUID()}`;
 
@@ -372,22 +380,24 @@ const h04: AcceptanceRunner = {
     const probeCanary = named('the canary planted in a request', probe);
 
     // A canary in a request to a deployment: it must come back in no response, header or line of the deployment's log.
-    for (const deployment of deployments) {
-      const [host] = deployment.fixture.hosts;
-      const request = {
-        headers: { cookie: `probe=${probe}`, 'x-probe': probe },
-        host: deployment.hostHeader(host ?? 'localhost'),
-        path: `/?probe=${probe}`,
-        port: deployment.port,
-      };
-      const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
-      artifacts.push(
-        yield* recorder.recordRaw('H-04', request, response, {
+    const artifacts = yield* Effect.forEach(
+      deployments,
+      Effect.fnUntraced(function* sendProbe(deployment: StartedDeployment) {
+        const [host] = deployment.fixture.hosts;
+        const request = {
+          headers: { cookie: `probe=${probe}`, 'x-probe': probe },
+          host: deployment.hostHeader(host ?? 'localhost'),
+          path: `/?probe=${probe}`,
+          port: deployment.port,
+        };
+        const response = yield* rawRequest(request).pipe(Effect.mapError((error) => error.reason));
+        return yield* recorder.recordRaw('H-04', request, response, {
           caller: 'the harness, with a canary in the URL, a header and a cookie',
           note: `${deployment.fixture.id} receives a canary it must not echo`,
-        }),
-      );
-    }
+        });
+      }),
+      { concurrency: 3 },
+    );
     const edge = productRequests(acceptance.world, yield* tokenOf(context, MULTI));
     artifacts.push(
       yield* recordEdge(

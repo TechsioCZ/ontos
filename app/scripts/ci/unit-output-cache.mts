@@ -40,14 +40,7 @@ import {
 } from './unit-output-receipt.mts';
 import type { CacheIdentity, CacheReceipt, OutputFile } from './unit-output-receipt.mts';
 import { loadCiMatrices } from './ci-matrices.mts';
-import {
-  UNIT_SCOPED_VARIABLES,
-  readSources,
-  readWorkspace,
-  unitIdentity,
-  unitInputDigest,
-  unitInputGraph,
-} from './unit-inputs.mts';
+import { UNIT_SCOPED_VARIABLES, readSources, readWorkspace, unitIdentity, unitInputGraph } from './unit-inputs.mts';
 import type { BuildDriver, UnitInputGraph } from './unit-inputs.mts';
 
 const APP_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -172,12 +165,15 @@ interface DigestInput {
 }
 /** Derived from the receipt format, never a second hand-kept version (see RECEIPT_SCHEMA_VERSION). */
 export const gatesDigestSalt = `gates-output-receipt-v${CacheReceiptSchema.fields.schemaVersion.literal}`;
-export const gatesInputDigest = (input: DigestInput) =>
-  Effect.gen(function* computeGatesDigest() {
-    const base = yield* unitInputDigest(input.directory, input);
+/** Compute the gates digest and the committed inputs for its proof in the same graph walk. */
+export const gatesInputIdentity = (input: DigestInput) =>
+  Effect.gen(function* computeGatesIdentity() {
+    const { digest, files } = yield* unitIdentity(input.directory, input);
     const profile = yield* encode(CacheProfileSchema, input.profile);
-    return yield* Effect.succeed(hash(`${gatesDigestSalt}\n${base}\n${profile}`));
+    return { digest: hash(`${gatesDigestSalt}\n${digest}\n${profile}`), inputs: files };
   });
+export const gatesInputDigest = (input: DigestInput) =>
+  gatesInputIdentity(input).pipe(Effect.map(({ digest }) => digest));
 
 const run = (executable: string, args: readonly string[], cwd: string) =>
   Effect.gen(function* captureCommand() {
@@ -278,9 +274,9 @@ const selectUnits = (context: Context, names: readonly string[]) =>
     },
     { concurrency: 1 },
   );
+const digestInput = (context: Context, unit: CacheUnit): DigestInput => ({ ...context, directory: `app/${unit.path}` });
 /** The gates digest a unit's receipt must carry for this context's HEAD. */
-export const expectedDigest = (context: Context, unit: CacheUnit) =>
-  gatesInputDigest({ ...context, directory: `app/${unit.path}` });
+export const expectedDigest = (context: Context, unit: CacheUnit) => gatesInputDigest(digestInput(context, unit));
 
 /**
  * A symlink is kept as a link when its target is relative and stays inside the output root it sits in: Modern.js
@@ -511,8 +507,9 @@ const checkUnit = (context: Context, unit: CacheUnit) =>
     const root = path.join(context.root, unit.path);
     const receipt = yield* readJson(path.join(root, RECEIPT), CacheReceiptSchema);
     const files = yield* inventory(root);
+    const { digest, inputs } = yield* gatesInputIdentity(digestInput(context, unit));
     const mismatch = firstOutputMismatch({
-      digest: yield* expectedDigest(context, unit),
+      digest,
       files,
       identity: receipt.identity,
       receipt,
@@ -525,7 +522,7 @@ const checkUnit = (context: Context, unit: CacheUnit) =>
     if (!sameIdentity(identity, receipt.identity)) {
       return yield* invalid(unit.id, 'original build identity mismatch');
     }
-    return yield* Effect.void;
+    return inputs;
   }).pipe(
     Effect.mapError((cause) => (Schema.is(UnitOutputCacheError)(cause) ? cause : invalid(unit.id, String(cause)))),
   );
@@ -560,7 +557,7 @@ const inspectUnit = (context: Context, unit: CacheUnit) =>
   checkUnit(context, unit).pipe(
     Effect.match({
       onFailure: (error) => ({ mismatch: error.message, unit: unit.id }),
-      onSuccess: () => ({ unit: unit.id }),
+      onSuccess: (inputs) => ({ inputs, unit: unit.id }),
     }),
   );
 /** A unit's committed-inputs digest, as receipts and keep proofs record it (unitIdentity without build variables). */
@@ -574,15 +571,11 @@ export const keepProof = (input: { readonly head: string; readonly inputs: strin
     schemaVersion: 1,
     unit: input.unit,
   });
-const writeKeepProof = (context: Context, unit: CacheUnit) =>
+const writeKeepProof = (context: Context, unit: CacheUnit, inputs: string) =>
   Effect.gen(function* writeProof() {
     const fs = yield* FileSystem.FileSystem;
     const root = path.join(context.root, unit.path);
-    const proof = yield* keepProof({
-      head: context.head,
-      inputs: yield* committedInputs(context.graph, context.driver, unit.path),
-      unit: unit.id,
-    });
+    const proof = yield* keepProof({ head: context.head, inputs, unit: unit.id });
     const temporary = path.join(root, `${KEEP_PROOF}.tmp`);
     yield* fs.writeFileString(temporary, yield* encode(KeepProofSchema, proof));
     yield* fs.rename(temporary, path.join(root, KEEP_PROOF));
@@ -603,7 +596,7 @@ export const planUnits = Effect.fn('UnitOutputCache.plan')(function* planUnits(
     if (unit !== undefined) {
       yield* 'mismatch' in check
         ? fs.remove(path.join(context.root, unit.path, KEEP_PROOF), { force: true })
-        : writeKeepProof(context, unit);
+        : writeKeepProof(context, unit, check.inputs);
     }
   }
   return yield* Schema.decodeUnknownEffect(PlanSchema)(planOutputCache(checks));
@@ -636,11 +629,12 @@ const stampCommand = Command.make('stamp', { ...policyFlags, unit: Flag.String('
       if (identity.sourceRevision !== context.head) {
         return yield* invalid(unit.id, 'fresh build must name HEAD; refusing to relabel old bytes');
       }
+      const { digest, inputs } = yield* gatesInputIdentity(digestInput(context, unit));
       const receipt: CacheReceipt = {
-        digest: yield* expectedDigest(context, unit),
+        digest,
         files,
         identity,
-        inputs: yield* committedInputs(context.graph, context.driver, unit.path),
+        inputs,
         schemaVersion: RECEIPT_SCHEMA_VERSION,
         unit: unit.id,
       };

@@ -43,6 +43,7 @@ const driftOf = Effect.fn('DrizzleSnapshotDrift.driftOf')(function* driftOf(owne
   if (migrations.length === 0) {
     return Option.none<string>();
   }
+  const compileCache = yield* Config.String('NODE_COMPILE_CACHE').pipe(Config.option);
   const temporaryRoot = yield* Config.String('OWNED_TEMP_DIR').pipe(Config.withDefault(tmpdir()));
   const directory = yield* fs.makeTempDirectoryScoped({ directory: temporaryRoot });
   // The committed history, linked rather than copied: generate reads it and writes only its own new folder.
@@ -61,7 +62,13 @@ const driftOf = Effect.fn('DrizzleSnapshotDrift.driftOf')(function* driftOf(owne
       [drizzleBinPath, 'generate', '--config', `${directory}/drizzle.config.mjs`, '--name', 'drift'],
       {
         cwd: ownerRoot,
-        env: { APP_ENV_PATH: '/dev/null', DOTENV_CONFIG_PATH: '/dev/null', JITI_FS_CACHE: 'false' },
+        env: {
+          APP_ENV_PATH: '/dev/null',
+          DOTENV_CONFIG_PATH: '/dev/null',
+          JITI_FS_CACHE: 'false',
+          // Share the runner's V8 bytecode, never the evaluated schema or generated snapshots.
+          NODE_COMPILE_CACHE: Option.getOrUndefined(compileCache),
+        },
         stdin: 'ignore',
         stdout: 'ignore',
       },

@@ -11,6 +11,7 @@ import { parseSync, Visitor } from 'oxc-parser';
 import type { Expression, Node, ObjectExpression } from 'oxc-parser';
 import { parse, stringify } from 'yaml';
 
+import { SHELL_CART_SPLITS, SHELL_CART_WORLDS } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import { isNativeScriptTest } from '../../tools/oxlint/effect-native/shared/native-script-test-filenames.ts';
 import { demoRelayExceptions, recordIntegrationLaunches } from './support/integration-launches.mts';
@@ -27,16 +28,11 @@ const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
 const matrixFile = 'scripts/ci-matrices.json';
 const shellShardPrefix = './apps/shell-super-app#';
-const cartWorlds = [
-  'cart-price-confirmation-guest',
-  'cart-pricing-journeys-guest',
-  'cart-pricing-journeys-lines',
-  'cart-resilience-owner-faults',
-  'commerce-storefront-cart-browser',
-  'commerce-storefront-cart-permissions-browser',
-  'commerce-storefront-cart-recovery-browser',
-  'commerce-storefront-cart-signin-browser',
-].map((name) => ({ file: `tests/integration/${name}.test.ts`, task: `whole:shell-${name}` }));
+const cartWorlds = SHELL_CART_WORLDS.map((name) => ({
+  file: `tests/integration/${name}.test.ts`,
+  split: SHELL_CART_SPLITS.some((world) => world === name),
+  task: `whole:shell-${name}`,
+}));
 const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
 const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
@@ -72,6 +68,7 @@ const expectRejection = <A,>(check: () => A, code: string, input?: CollectionInp
 };
 const uncollectedCensus = 'missing-suite';
 const uncollectedBrowser = 'missing-browser-suite';
+const disconnectedBrowser = 'unjoined browser job';
 const browserUnknownStep = 'browser unknown step key';
 const browserUnknownDefaults = 'browser unknown defaults key';
 const invalidPackageSelector = 'package selector without dot slash';
@@ -136,6 +133,7 @@ const browserDispatchMutation = (mutation: string, workflow: string, shell: stri
   const transforms = new Map([
     [invalidPackageSelector, () => workflow.replaceAll('@app/shell-super-app', shell)],
     [syntaxOnlyBrowserShell, () => workflow.replace(anchor, `shell: bash -n {0}\n        ${anchor}`)],
+    [disconnectedBrowser, () => workflow.replace('wait: reference-browser', 'wait: chromium-install')],
     [browserUnknownStep, () => workflow.replace(anchor, `futureDispatchOption: do not execute\n        ${anchor}`)],
     [
       browserUnknownDefaults,
@@ -155,7 +153,7 @@ const browserMutationFailure = (mutation: string) => {
   if (mutation === browserUnknownDefaults) {
     return 'defaults';
   }
-  if (mutation === browserUnknownStep) {
+  if (mutation === browserUnknownStep || mutation === disconnectedBrowser) {
     return unsupportedDispatchStep;
   }
   if (mutation === browserShardMutation) {
@@ -543,7 +541,7 @@ const integrationCommands = (executor: string, tasks: readonly string[]) =>
     }
     if (
       task.startsWith(shellShardPrefix) ||
-      cartWorlds.some((world) => world.task === task) ||
+      cartWorlds.some((world) => world.task === task || (world.split && `${world.task}-rest` === task)) ||
       task === 'whole:shell-agent-entities-replay' ||
       task === 'whole:reviewed-people-apply'
     ) {
@@ -1563,6 +1561,24 @@ const isBrowserRunner = (step: WorkflowInputStep) => {
   );
 };
 const lintRunner = 'test:lint-rules';
+// Only credit a background runner if a subsequent, unconditional wait propagates its exit status.
+const joinedBrowserStep = (steps: readonly WorkflowInputStep[], input: WorkflowInputStep) => {
+  if (input['background'] !== true) {
+    return input;
+  }
+  const { background, id, ...step } = input;
+  const join = steps.slice(steps.indexOf(input) + 1).find((candidate) => candidate['wait'] === id);
+  if (
+    !background ||
+    id !== 'reference-browser' ||
+    !hasRunnerToken(input, 'test:browser') ||
+    join === undefined ||
+    Object.keys(join).some((key) => key !== 'name' && key !== 'wait')
+  ) {
+    return rejectCollection(unsupportedDispatchStep, input);
+  }
+  return step;
+};
 const browserCollection = (inputs: BrowserInputs) => {
   const collected = new Set<string>();
   if (!inputs.browserEnabled) {
@@ -1576,8 +1592,9 @@ const browserCollection = (inputs: BrowserInputs) => {
   expect(job.strategy?.matrix.include, 'browser matrix dispatcher').toBe(
     `\${{ fromJSON(needs.ci-plan.outputs.integrationBrowser) }}`,
   );
-  for (const input of (job.steps ?? []).filter(isBrowserRunner)) {
-    const step = modelStep(inputs.workflow, job, input);
+  const steps = job.steps ?? [];
+  for (const input of steps.filter(isBrowserRunner)) {
+    const step = modelStep(inputs.workflow, job, joinedBrowserStep(steps, input));
     if (!stepEnabled(step, ["matrix.suite == 'browser'"])) {
       continue;
     }
@@ -2302,12 +2319,51 @@ it('separates the Shell replay files into one bounded whole task, outside every 
   }
 });
 
-it('runs each long Cart world and the reviewed role file exactly once outside the numbered Shell shards', () => {
+// Read the actual ordered host contract, not another list of journey IDs in the CI plan.
+const cartJourneyIds = (file: string) => {
+  const source = parseSync(file, read(`${cartRoot}/${file}`));
+  expect(source.errors).toEqual([]);
+  const ids: string[] = [];
+  new Visitor({
+    CallExpression({ arguments: args, callee }) {
+      if (callee.type !== 'Identifier' || !['cartSignInSuite', 'selectedJourneyIds'].includes(callee.name)) {
+        return;
+      }
+      const list = args[callee.name === 'cartSignInSuite' ? 1 : 0];
+      if (list?.type !== 'ArrayExpression') {
+        throw new Error(`${file}: expected a literal list of Cart journeys`);
+      }
+      for (const element of list.elements) {
+        if (element?.type !== 'Literal' || !Schema.is(Schema.String)(element.value)) {
+          throw new Error(`${file}: expected a literal Cart journey`);
+        }
+        ids.push(element.value);
+      }
+    },
+  }).visit(source.program);
+  expect(ids.length).toBeGreaterThan(1);
+  expect(new Set(ids).size).toBe(ids.length);
+  return ids;
+};
+
+// Bare selectors match prefixes. In particular, i2.buyer without the '=' would run both partitions.
+const checkCartPartition = (file: string, selections: readonly string[]) => {
+  const ids = cartJourneyIds(file);
+  const selected = selections.flatMap((selection) => {
+    const selectors = selection.split(',');
+    const matching = ids.filter((id) => selectors.some((value) => value === `=${id}` || id.startsWith(value)));
+    expect(matching, file).toEqual(selectors.map((value) => value.replace(/^=/u, '')));
+    return matching;
+  });
+  expect(selected.toSorted(), file).toEqual(ids.toSorted());
+};
+
+it('runs each Cart journey and the reviewed role file exactly once outside the numbered Shell shards', () => {
   const workflow = Schema.decodeUnknownSync(WorkflowSchema)(parse(read(workflowFile)));
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile), read(workflow.env.CI_MATRICES_OVERLAY)));
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
   const separate = [
-    { file: 'tests/integration/reviewed-people-apply.test.ts', task: 'whole:reviewed-people-apply' },
+    { file: 'tests/integration/reviewed-people-apply.test.ts', split: false, task: 'whole:reviewed-people-apply' },
     ...cartWorlds,
   ];
   const shards = tasks.filter((candidate) => candidate.startsWith(shellShardPrefix));
@@ -2315,14 +2371,19 @@ it('runs each long Cart world and the reviewed role file exactly once outside th
   expect(shards.toSorted()).toEqual(
     Array.from({ length: shards.length }, (_, index) => `${shellShardPrefix}${index + 1}/${shards.length}`).toSorted(),
   );
-  const ordinary = integrationCommands(read(integrationExecutorFile), shards);
-  for (const { file, task } of separate) {
-    expect(
-      tasks.filter((candidate) => candidate === task),
-      task,
-    ).toEqual([task]);
-    const [whole] = integrationCommands(read(integrationExecutorFile), [task]);
-    expect(whole).toEqual([
+  const executor = read(integrationExecutorFile);
+  const ordinary = integrationCommands(executor, shards);
+  for (const { file, split, task } of separate) {
+    const parts = split ? [task, `${task}-rest`] : [task];
+    expect(tasks.filter((candidate) => parts.includes(candidate)).toSorted(), task).toEqual(parts);
+    const runners = matrices.integration.filter(
+      (row) => row.tasks?.some((candidate) => parts.includes(candidate)) === true,
+    );
+    expect(runners, task).toHaveLength(parts.length);
+    const launches = recordIntegrationLaunches(executor, parts);
+    const base = [
+      'exec',
+      '--',
       'pnpm',
       '--filter',
       `./${cartRoot}`,
@@ -2331,7 +2392,24 @@ it('runs each long Cart world and the reviewed role file exactly once outside th
       file,
       poolMaxWorkersOption,
       '1',
-    ]);
+    ];
+    const byName = split && !file.endsWith('-browser.test.ts');
+    for (const { duration, journeys, status, tokens } of launches) {
+      expect(status, task).toBe(17);
+      expect(duration, task).toBe('12m');
+      expect(tokens, task).toEqual(byName ? [...base, '-t', expect.any(String)] : base);
+      if (!split || byName) {
+        expect(journeys, task).toBe('');
+      }
+    }
+    if (byName) {
+      expect(namePatternsCover(new Set(launches.map(({ tokens }) => tokens.at(-1) ?? ''))), file).toBe(true);
+    } else if (split) {
+      checkCartPartition(
+        file,
+        launches.map(({ journeys }) => journeys),
+      );
+    }
     for (const runner of ordinary) {
       expect(
         runner.some((token, index) => token === '--exclude' && runner[index + 1] === file),
@@ -2780,6 +2858,7 @@ it.each([
   syntaxOnlyBrowserShell,
   'syntax-only inherited browser shell',
   browserUnknownStep,
+  disconnectedBrowser,
   browserUnknownDefaults,
   'invocation removed',
   'uninvoked package',

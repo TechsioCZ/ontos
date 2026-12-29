@@ -80,8 +80,9 @@ const outputSchema = Schema.Union([
   }),
   Schema.Struct({ marker: OntosDeploymentIdentitySchema, port: Schema.Int, type: Schema.Literal('ready') }),
 ]);
+const encodeOutput = Schema.encodeEffect(Schema.fromJsonString(outputSchema));
 const sendOutput = Effect.fn('SymmyC14ProductOwnerChild.output')(function* sendOutput(value: typeof outputSchema.Type) {
-  const line = yield* Schema.encodeEffect(Schema.fromJsonString(outputSchema))(value);
+  const line = yield* encodeOutput(value);
   yield* Effect.sync(() => process.stdout.write(`${line}\n`));
 });
 

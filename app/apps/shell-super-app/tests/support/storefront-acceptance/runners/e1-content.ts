@@ -14,7 +14,7 @@ import { openConsumer } from './consumer-api.ts';
 import type { Lookup } from './consumer-api.ts';
 import type { AcceptanceRunner, RunContext } from './context.ts';
 import { deploymentOfRun } from './e1-deployment.ts';
-import { ownerName, visit } from './e1-pages.ts';
+import { visitWithOwnerName } from './e1-pages.ts';
 import { ask, holdsNone, show, statusIs } from './observe.ts';
 import { publishedPage } from './published.ts';
 import { publishOwnText } from './texts-of-run.ts';
@@ -55,8 +55,13 @@ const metadataNames: AcceptanceRunner = {
     const plain = yield* visitText(context, 'E1-09', 'published', 'cs', 'a text without SEO fields');
     const deployment = yield* deploymentOfRun(context, MULTI);
     const page = publishedPage(context, MULTI, { language: 'cs' });
-    const product = yield* visit(context, 'E1-09', deployment, page, 'a Product, which has no SEO text');
-    const name = yield* ownerName(context, deployment, page);
+    const [product, name] = yield* visitWithOwnerName(
+      context,
+      'E1-09',
+      deployment,
+      page,
+      'a Product, which has no SEO text',
+    );
     artifacts.push(article.artifact, plain.artifact, product.artifact);
     const cases = [
       ['the article with an SEO title', article.response, articleTexts.seoTitle, articleTexts.title],

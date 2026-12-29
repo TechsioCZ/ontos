@@ -68,9 +68,23 @@ const oneLinkPerReference: AcceptanceRunner = {
     const slovakUrl = `https://${slovak.host}${slovak.path}`;
     const product = `/products/${czech.productId}`;
 
-    const cs = yield* consumer.lookup(product, { alternates: 'true', language: 'cs' }, 'the Product in Czech');
-    const again = yield* consumer.lookup(product, { language: 'cs' }, 'the Product in Czech, asked again');
-    const sk = yield* consumer.lookup(product, { language: 'sk' }, 'the Product in Slovak');
+    // Read each language independently. The repeated Czech read still follows the first one, and all four
+    // lookups finish before the Registry changes. These are direct edge calls, not deployment renders.
+    const [variantId = ''] = context.acceptance.shown[0].variantIds;
+    const [cs, sk] = yield* Effect.all(
+      [
+        consumer.lookup(product, { alternates: 'true', language: 'cs' }, 'the Product in Czech'),
+        consumer.lookup(product, { language: 'sk' }, 'the Product in Slovak'),
+      ],
+      { concurrency: 2 },
+    );
+    const [again, variant] = yield* Effect.all(
+      [
+        consumer.lookup(product, { language: 'cs' }, 'the Product in Czech, asked again'),
+        consumer.lookup(`${product}/variants/${variantId}`, { language: 'cs' }, 'one Variant of the Product'),
+      ],
+      { concurrency: 2 },
+    );
     artifacts.push(cs.artifact, again.artifact, sk.artifact);
     const alternates = (cs.answer.alternates?.alternates ?? []).map(({ language, url }) => `${language} ${url}`);
     checks.push(
@@ -83,12 +97,6 @@ const oneLinkPerReference: AcceptanceRunner = {
         `sk ${slovakUrl}`,
         show(alternates),
       ),
-    );
-    const [variantId = ''] = context.acceptance.shown[0].variantIds;
-    const variant = yield* consumer.lookup(
-      `${product}/variants/${variantId}`,
-      { language: 'cs' },
-      'one Variant of the Product',
     );
     artifacts.push(variant.artifact);
     const { search } = consumer.deployment.client;
@@ -123,14 +131,19 @@ const oneLinkPerReference: AcceptanceRunner = {
     );
 
     const published = textPageOf(context, 'published', 'cs');
-    const text = yield* contentLookup(
-      consumer,
-      context.acceptance.contents.published,
-      contentUseKeys.published,
-      'cs',
-      'a published text for its page use',
+    const [text, home] = yield* Effect.all(
+      [
+        contentLookup(
+          consumer,
+          context.acceptance.contents.published,
+          contentUseKeys.published,
+          'cs',
+          'a published text for its page use',
+        ),
+        consumer.lookup('/contents', { language: 'cs' }, 'the homepage'),
+      ],
+      { concurrency: 2 },
     );
-    const home = yield* consumer.lookup('/contents', { language: 'cs' }, 'the homepage');
     artifacts.push(text.artifact, home.artifact);
     checks.push(
       resolvesTo('a Content page', `https://${published.host}${published.path}`, text.answer),
@@ -168,12 +181,20 @@ const oneLinkPerReference: AcceptanceRunner = {
       { label: 'an unknown Product', reasons: ['UNKNOWN'], route: `/products/${UNKNOWN_PRODUCT}` },
       { label: 'a Product Category', reasons: ['UNKNOWN'], route: categoryPath },
     ];
-    for (const { label, reasons, route } of refusals) {
-      const { answer, artifact } = yield* consumer.lookup(
-        route,
-        route === categoryPath ? {} : { language: 'cs' },
-        label,
-      );
+    const productAnswers = yield* Effect.forEach(
+      refusals,
+      ({ label, reasons, route }) =>
+        Effect.gen(function* lookupRefusal() {
+          const { answer, artifact } = yield* consumer.lookup(
+            route,
+            route === categoryPath ? {} : { language: 'cs' },
+            label,
+          );
+          return { answer, artifact, label, reasons };
+        }),
+      { concurrency: 3 },
+    );
+    for (const { answer, artifact, label, reasons } of productAnswers) {
       artifacts.push(artifact);
       checks.push(refusedAs(label, reasons, answer));
     }
@@ -182,14 +203,22 @@ const oneLinkPerReference: AcceptanceRunner = {
       { key: 'withdrawn', label: 'a withdrawn text', language: 'cs', reasons: ['UNKNOWN'] },
       { key: 'missingLanguage', label: 'a text without Slovak', language: 'sk', reasons: ['UNKNOWN'] },
     ] as const;
-    for (const { key, label, language, reasons } of texts) {
-      const { answer, artifact } = yield* contentLookup(
-        consumer,
-        context.acceptance.contents[key],
-        contentUseKeys[key],
-        language,
-        label,
-      );
+    const textAnswers = yield* Effect.forEach(
+      texts,
+      ({ key, label, language, reasons }) =>
+        Effect.gen(function* lookupRefusal() {
+          const { answer, artifact } = yield* contentLookup(
+            consumer,
+            context.acceptance.contents[key],
+            contentUseKeys[key],
+            language,
+            label,
+          );
+          return { answer, artifact, label, reasons };
+        }),
+      { concurrency: 3 },
+    );
+    for (const { answer, artifact, label, reasons } of textAnswers) {
       artifacts.push(artifact);
       checks.push(refusedAs(label, reasons, answer));
     }

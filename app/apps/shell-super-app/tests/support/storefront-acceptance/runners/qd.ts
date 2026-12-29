@@ -45,64 +45,81 @@ const namesCanonical = (label: string, url: string, html: string): Check => {
 const exactVariantLinks: AcceptanceRunner = {
   id: 'QD5',
   run: Effect.fn('QD.QD5')(function* deepLinks(context) {
-    const artifacts: Artifact[] = [];
-    const checks: Check[] = [];
-    const multi = yield* deploymentOfRun(context, MULTI);
-    const page = publishedPage(context, MULTI, { language: 'cs' });
-    const url = `https://${page.host}${page.path}`;
-    const [first = '', second = ''] = context.acceptance.shown[0].variantIds;
-    for (const [label, variant] of [
-      ['V1', first],
-      ['V2', second],
-    ] as const) {
-      const path = `${page.path}?variant=${variant}`;
-      const { artifact, response } = yield* ask(context, 'QD5', multi, page.host, { path }, `the link of ${label}`);
-      artifacts.push(artifact);
-      checks.push(
-        statusIs(label, 200, response),
-        chooses(label, [variant], response.body),
-        namesCanonical(label, url, response.body),
+    // The two groups concern different Products, storefront processes and owner Principals.
+    const twoVariants = Effect.gen(function* twoVariants() {
+      const artifacts: Artifact[] = [];
+      const checks: Check[] = [];
+      const multi = yield* deploymentOfRun(context, MULTI);
+      const page = publishedPage(context, MULTI, { language: 'cs' });
+      const url = `https://${page.host}${page.path}`;
+      const [first = '', second = ''] = context.acceptance.shown[0].variantIds;
+      for (const [label, variant] of [
+        ['V1', first],
+        ['V2', second],
+      ] as const) {
+        const path = `${page.path}?variant=${variant}`;
+        const { artifact, response } = yield* ask(context, 'QD5', multi, page.host, { path }, `the link of ${label}`);
+        artifacts.push(artifact);
+        checks.push(
+          statusIs(label, 200, response),
+          chooses(label, [variant], response.body),
+          namesCanonical(label, url, response.body),
+        );
+      }
+      const [foreign = ''] = context.acceptance.shown[1].variantIds;
+      const refusedVariants = [
+        ['a Variant of another Product', foreign],
+        ['a Variant nothing holds', UNKNOWN_VARIANT],
+      ] as const;
+      const refusedAnswers = yield* Effect.forEach(
+        refusedVariants,
+        ([label, variant]) => ask(context, 'QD5', multi, page.host, { path: `${page.path}?variant=${variant}` }, label),
+        { concurrency: 'unbounded', discard: false },
       );
-    }
-    const [foreign = ''] = context.acceptance.shown[1].variantIds;
-    const refusedVariants = [
-      ['a Variant of another Product', foreign],
-      ['a Variant nothing holds', UNKNOWN_VARIANT],
-    ] as const;
-    const refusedAnswers = yield* Effect.forEach(
-      refusedVariants,
-      ([label, variant]) => ask(context, 'QD5', multi, page.host, { path: `${page.path}?variant=${variant}` }, label),
-      { concurrency: 'unbounded', discard: false },
-    );
-    for (const [index, { artifact, response }] of refusedAnswers.entries()) {
-      const [label = ''] = refusedVariants[index] ?? [];
-      artifacts.push(artifact);
-      checks.push(statusIs(label, 404, response), chooses(label, [], response.body));
-    }
-    const paths = yield* deploymentOfRun(context, PATHS);
-    const narrowed = publishedPage(context, PATHS, { language: 'en', state: 'NARROWED' });
-    const {
-      product: { variantIds },
-      retiredVariantId,
-    } = context.acceptance.narrowed;
-    const [current = ''] = variantIds;
-    const plain = yield* ask(context, 'QD5', paths, narrowed.host, { path: narrowed.path }, 'a Product with one left');
-    const linked = `${narrowed.path}?variant=${retiredVariantId}`;
-    const refused = yield* ask(context, 'QD5', paths, narrowed.host, { path: linked }, 'its retired Variant');
-    artifacts.push(plain.artifact, refused.artifact);
-    const links = readPage(plain.response.body).links.filter((link) => link.startsWith('?variant='));
-    checks.push(
-      statusIs(narrowed.path, 200, plain.response),
-      check(
-        'the Product offers its Current Variant and not the retired one',
-        links.join(',') === `?variant=${current}`,
-        `?variant=${current}`,
-        show(links),
-      ),
-      statusIs(linked, 404, refused.response),
-      chooses('the retired Variant', [], refused.response.body),
-    );
-    return { artifacts, checks };
+      for (const [index, { artifact, response }] of refusedAnswers.entries()) {
+        const [label = ''] = refusedVariants[index] ?? [];
+        artifacts.push(artifact);
+        checks.push(statusIs(label, 404, response), chooses(label, [], response.body));
+      }
+      return { artifacts, checks };
+    });
+    const retiredVariant = Effect.gen(function* retiredVariant() {
+      const artifacts: Artifact[] = [];
+      const checks: Check[] = [];
+      const paths = yield* deploymentOfRun(context, PATHS);
+      const narrowed = publishedPage(context, PATHS, { language: 'en', state: 'NARROWED' });
+      const {
+        product: { variantIds },
+        retiredVariantId,
+      } = context.acceptance.narrowed;
+      const [current = ''] = variantIds;
+      const plain = yield* ask(
+        context,
+        'QD5',
+        paths,
+        narrowed.host,
+        { path: narrowed.path },
+        'a Product with one left',
+      );
+      const linked = `${narrowed.path}?variant=${retiredVariantId}`;
+      const refused = yield* ask(context, 'QD5', paths, narrowed.host, { path: linked }, 'its retired Variant');
+      artifacts.push(plain.artifact, refused.artifact);
+      const links = readPage(plain.response.body).links.filter((link) => link.startsWith('?variant='));
+      checks.push(
+        statusIs(narrowed.path, 200, plain.response),
+        check(
+          'the Product offers its Current Variant and not the retired one',
+          links.join(',') === `?variant=${current}`,
+          `?variant=${current}`,
+          show(links),
+        ),
+        statusIs(linked, 404, refused.response),
+        chooses('the retired Variant', [], refused.response.body),
+      );
+      return { artifacts, checks };
+    });
+    const [multi, paths] = yield* Effect.all([twoVariants, retiredVariant], { concurrency: 2 });
+    return { artifacts: [...multi.artifacts, ...paths.artifacts], checks: [...multi.checks, ...paths.checks] };
   }),
 };
 

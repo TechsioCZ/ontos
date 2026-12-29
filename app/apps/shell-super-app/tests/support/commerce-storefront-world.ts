@@ -37,6 +37,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Redacted,
   Schema,
@@ -56,11 +57,11 @@ import {
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
 } from '../../../../packages/core-runtime/src/modules/application-composition-authority.ts';
-import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
 import {
   buildProductOwner,
   c14AppRoot,
   nativePorts,
+  publishedOwnerContracts,
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
@@ -243,15 +244,21 @@ type OwnerMigrations = ReturnType<typeof ownerMigrations>;
 /** The committed owner migrations, applied to the isolated case database only, with the runtime role's grants. */
 const migrateOwners = Effect.fn(function* migrateOwners({ accessCase, applyMigrations }: OwnerMigrations) {
   const sql = sqlOf(accessCase);
-  for (const [vertical, schema] of [
+  // These owners have separate schemas. Run the long Customer Context history beside the others, preserving
+  // each directory's file order and transactions. Finish every history before the grants and portal realm.
+  const schemas = [
+    [customerContext, 'commerce_customer_context'],
     [registry, 'storefront_registry'],
     [marketCatalog, 'commerce_market_catalog'],
-    [customerContext, 'commerce_customer_context'],
     [catalog, 'catalog'],
     [assortment, 'assortment'],
     [paymentTermCatalog, 'payment_term_catalog'],
-  ] as const) {
-    yield* applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`);
+  ] as const;
+  yield* Effect.forEach(schemas, ([vertical]) => applyMigrations(`${c14AppRoot}/verticals/${vertical}/drizzle`), {
+    concurrency: 2,
+    discard: true,
+  });
+  for (const [vertical, schema] of schemas) {
     // Assortment keeps exactly the grants of its own migrations: its anonymous reads must work without any privilege
     // on its policy tables.
     if (vertical !== assortment) {
@@ -772,37 +779,39 @@ const preparePromotion = Effect.fn(function* preparePromotion(
   return yield* applyMigrations(`${c14AppRoot}/verticals/${promotion}/drizzle`);
 });
 
-/** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
-const prepareStockOwners = Effect.fn(function* prepareStockOwners(
-  { accessCase, applyMigrations }: OwnerMigrations,
-  options: WorldOptions,
-) {
-  const none = { installedApps: [], moduleKeys: [], relayingModules: [], units: [] };
-  if (options.availability === undefined) {
-    return none satisfies StockOwners;
-  }
-  const sql = sqlOf(accessCase);
-  yield* applyMigrations(`${c14AppRoot}/verticals/${inventory}/drizzle`);
-  yield* applyMigrations(`${c14AppRoot}/verticals/${availability}/drizzle`);
-  yield* sql('grant usage on schema inventory to ontos_runtime');
-  yield* sql('grant select, insert, update, delete on all tables in schema inventory to ontos_runtime');
-  yield* sql('grant usage, select on all sequences in schema inventory to ontos_runtime');
-  yield* sql('grant execute on all functions in schema inventory to ontos_runtime');
-  return {
-    installedApps: [inventory, availability],
-    moduleKeys: ['commerce.inventory', 'commerce.availability'],
-    relayingModules: [availability],
-    units: [inventory, availability],
-  } satisfies StockOwners;
-});
-
 interface StockOwners {
-  readonly installedApps: readonly string[];
   readonly moduleKeys: readonly string[];
   /** Availability calls Inventory under its own module credential. */
   readonly relayingModules: readonly Unit[];
   readonly units: readonly Unit[];
 }
+
+const stockOwnersOf = (options: WorldOptions): StockOwners =>
+  options.availability === undefined
+    ? { moduleKeys: [], relayingModules: [], units: [] }
+    : {
+        moduleKeys: ['commerce.inventory', 'commerce.availability'],
+        relayingModules: [availability],
+        units: [inventory, availability],
+      };
+
+/** Inventory's and Availability's own migrations, in release order, when a suite serves Availability. */
+const prepareStockOwners = Effect.fn(function* prepareStockOwners(
+  { accessCase, applyMigrations }: OwnerMigrations,
+  stock: StockOwners,
+) {
+  if (stock.units.length === 0) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  for (const unit of stock.units) {
+    yield* applyMigrations(`${c14AppRoot}/verticals/${unit}/drizzle`);
+  }
+  yield* sql('grant usage on schema inventory to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema inventory to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema inventory to ontos_runtime');
+  return yield* sql('grant execute on all functions in schema inventory to ontos_runtime');
+});
 
 /**
  * The Shell's own owner reads: the Registry read while it mints (a client's binding), and its session verification at
@@ -854,30 +863,11 @@ const ownerFront =
     return await HttpEffect.toWebHandler(answer)(new Request(request.url));
   };
 
-type DerivedModuleContract = Effect.Success<ReturnType<typeof deriveOntosModuleDeploymentContract>>;
-const derivedModuleContracts = new Map<string, DerivedModuleContract>();
-
 const makeCompositionFor = Effect.fn(function* makeComposition(
   ports: ReadonlyMap<string, number>,
   makeSnapshot: WorldComposition['makeCompositionSnapshot'],
-  installedApps: readonly string[],
+  contracts: Effect.Success<ReturnType<typeof publishedOwnerContracts>>,
 ) {
-  const contracts = yield* Effect.forEach(
-    installedApps,
-    (vertical) => {
-      const cached = derivedModuleContracts.get(vertical);
-      return cached === undefined
-        ? deriveOntosModuleDeploymentContract({ vertical, workspaceRoot: c14AppRoot }).pipe(
-            Effect.tap((contract) =>
-              Effect.sync(() => {
-                derivedModuleContracts.set(vertical, contract);
-              }),
-            ),
-          )
-        : Effect.succeed(cached);
-    },
-    { concurrency: 4 },
-  );
   // The fixture Shell offers exactly the Core capabilities the composed releases require.
   const shellDeployment = { appId: 'shell-super-app' as const, buildMarker: ultramodernDeliveryUnit.buildMarker };
   const base = yield* makeSnapshot(contracts, Duration.toMillis(Duration.minutes(30)), {
@@ -905,11 +895,10 @@ const makeCompositionFor = Effect.fn(function* makeComposition(
       },
     })),
   };
-  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+  return yield* validateActiveApplicationCompositionSnapshot({
     ...base,
     composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
   });
-  return { contracts, snapshot };
 });
 
 const publish = Effect.fn(function* publishRelease(
@@ -936,14 +925,17 @@ const provisionStaffSearch = Effect.fn(function* provisionStaffSearch(
   snapshot: ActiveApplicationCompositionSnapshot,
   holders: readonly { readonly principalId: string; readonly tenantId: string }[],
 ) {
-  for (const { principalId, tenantId } of holders) {
-    yield* provisionFixtureStaffSearch({
-      principalId,
-      runtimeConnectionString: Redacted.make(accessCase.databases.runtime.connectionString),
-      snapshot,
-      tenantId,
-    });
-  }
+  yield* Effect.forEach(
+    holders,
+    ({ principalId, tenantId }) =>
+      provisionFixtureStaffSearch({
+        principalId,
+        runtimeConnectionString: Redacted.make(accessCase.databases.runtime.connectionString),
+        snapshot,
+        tenantId,
+      }),
+    { concurrency: 2, discard: true },
+  );
 });
 
 /** Real managed API keys, hashed and stored by the same provider the Shell verifies them with. */
@@ -1012,8 +1004,9 @@ const makePrincipals = Effect.fn(function* makePrincipals(
   const principal = Effect.fn(function* principal(
     tenantId: string,
     workload: 'module' | { readonly sellingLegalEntityId: string },
+    reservedId?: string,
   ) {
-    const principalId = yield* uuid;
+    const principalId = reservedId ?? (yield* uuid);
     yield* sql(
       `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
        values ('${principalId}', '${tenantId}', 'service', 'D24 fixture', 'active')`,
@@ -1291,10 +1284,20 @@ export const makeWorld = Effect.fn(function* makeWorld(
 ) {
   const sql = sqlOf(accessCase);
   yield* requireCartOwners(worldOptions);
+  const tenantA = accessCase.tenantId;
+  // Reserve only this world's two IDs to plan the release. Credentials, grants and principals still require the
+  // migrated case below. Derive the ordered contracts in one native batch, independent of that database work.
+  const callers = { revalidator: { principalId: yield* uuid, tenantId: tenantA }, storefrontPrincipalId: yield* uuid };
+  const terms = withPaymentTerms(delegationSetupOf(), worldOptions, callers.revalidator);
+  const privateContent = withPrivacy(withContent(terms, worldOptions), worldOptions, callers);
+  const priced = withPricing(privateContent, worldOptions, callers);
+  const cartDelegation = withCart(withInvitations(priced, worldOptions, callers.revalidator), worldOptions, callers);
+  const stock = stockOwnersOf(worldOptions);
+  const installedApps = [...cartDelegation.installedApps, ...stock.units];
+  const release = yield* publishedOwnerContracts(installedApps).pipe(Effect.scoped, Effect.forkScoped);
   const migrations = ownerMigrations(accessCase);
   yield* migrateOwners(migrations);
   yield* grantDedicatedIdentities(accessCase);
-  const tenantA = accessCase.tenantId;
   const [foreign] = yield* accessCase.admin
     .unsafe<{ readonly legal_entity_id: string; readonly tenant_id: string }>(
       `select tenant_id, legal_entity_id from core.legal_entities where tenant_id <> '${tenantA}' limit 1`,
@@ -1305,7 +1308,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const [companyA = '', siblingCompany = ''] = accessCase.companies;
   const { authDatabase, bindKey, principal } = yield* makePrincipals(accessCase, composed.makeAuthDatabase);
   // Each client is registered for the company seedStorefront binds it to at the Registry below.
-  const storefront = yield* principal(tenantA, { sellingLegalEntityId: companyA });
+  const storefront = yield* principal(tenantA, { sellingLegalEntityId: companyA }, callers.storefrontPrincipalId);
   const unregistered = yield* principal(tenantA, { sellingLegalEntityId: companyA });
   const foreignStorefront = yield* principal(tenantB, { sellingLegalEntityId: companyB });
   const additionalStorefronts = yield* makeStorefrontClients(
@@ -1313,7 +1316,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     worldOptions,
   );
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
-  const revalidator = yield* principal(tenantA, 'module');
+  const revalidator = yield* principal(tenantA, 'module', callers.revalidator.principalId);
   const coreIdentityClient =
     worldOptions.enrollment === undefined
       ? undefined
@@ -1322,29 +1325,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
           (tenantId, workload) => principal(tenantId, workload).pipe(Effect.orDie),
           tenantA,
         );
-  const cartDelegation = withCart(
-    withInvitations(
-      withPricing(
-        withPrivacy(
-          withContent(withPaymentTerms(delegationSetupOf(), worldOptions, revalidator), worldOptions),
-          worldOptions,
-          {
-            revalidator,
-            storefrontPrincipalId: storefront.principalId,
-          },
-        ),
-        worldOptions,
-        {
-          revalidator,
-          storefrontPrincipalId: storefront.principalId,
-        },
-      ),
-      worldOptions,
-      revalidator,
-    ),
-    worldOptions,
-    { revalidator, storefrontPrincipalId: storefront.principalId },
-  );
   const clientsDelegation = withAdditionalStorefrontClients(
     cartDelegation,
     storefront.principalId,
@@ -1357,7 +1337,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const partyDatabase = yield* preparePartyRegistry(migrations, worldOptions);
   yield* preparePrivacy(migrations, worldOptions);
   yield* prepareContent(migrations, worldOptions);
-  const stock = yield* prepareStockOwners(migrations, worldOptions);
+  yield* prepareStockOwners(migrations, stock);
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
       yield* sql(
@@ -1420,7 +1400,8 @@ export const makeWorld = Effect.fn(function* makeWorld(
     tenantId,
   }));
 
-  const ports = new Map(yield* nativePorts([...delegation.installedApps, ...stock.installedApps]));
+  const contracts = yield* Fiber.join(release);
+  const ports = new Map(yield* nativePorts(installedApps));
   const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
   // A module caller calls the owner release the composition places, never through the Shell. Each owner's placement is
   // a front that applies the faults and interceptors a suite installs to the module calls that reach the owner, named
@@ -1429,7 +1410,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const shellTraffic: ShellTraffic = { interceptor: null };
   const fronts = new Map(
     yield* Effect.forEach(
-      [...delegation.installedApps, ...stock.installedApps],
+      installedApps,
       (appId) =>
         startNativeHttpServer(ownerFront(appId, ports.get(appId) ?? 0, shellFault, shellTraffic)).pipe(
           Effect.map(({ origin }) => [appId, Number(new URL(origin).port)] as const),
@@ -1437,10 +1418,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       { concurrency: 'unbounded' },
     ),
   );
-  const { contracts, snapshot } = yield* makeCompositionFor(fronts, composed.makeCompositionSnapshot, [
-    ...delegation.installedApps,
-    ...stock.installedApps,
-  ]);
+  const snapshot = yield* makeCompositionFor(fronts, composed.makeCompositionSnapshot, contracts);
   const verificationWorkloads = verificationWorkloadsOf(
     [...customerWorkloads, ...delegation.verifiers],
     coreIdentityClient,

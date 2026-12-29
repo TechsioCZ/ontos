@@ -21,7 +21,9 @@ import { authenticationFixtures, CompositionFixtureMetadataSchema } from './auth
 import type { AuthenticationFixture } from './auth-fixture.ts';
 import { onOwnConnection } from './own-connection.ts';
 
-const hydratedLoginForm = (page: Page) => page.locator('form[data-e2e-hydrated-login="true"]');
+// Only the committed client tree has both the Shell's hydration marker and the credential fields.
+const hydratedLoginForm = (page: Page) =>
+  page.locator('form[data-hydrated="true"]:has(input[name="login"]):has(input[name="password"])');
 
 // SSR already exposes a visible trigger. Zag's menu becomes interactive after its account action item
 // reports hydration and the matching content portal has moved to document.body.
@@ -45,33 +47,7 @@ const waitForInteractiveAccountMenu = async (page: Page) => {
 
 const gotoHydratedLogin = async (page: Page, language: 'cs' | 'en') => {
   await page.goto(`/${language}/login`);
-  await page.waitForFunction(() => {
-    const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(
-      (form) => form.querySelector('input[name="login"]') !== null,
-    );
-    let hydratedForm: HTMLFormElement | undefined;
-    for (const form of forms) {
-      if (Object.hasOwn(form.dataset, 'hydrated')) {
-        hydratedForm = form;
-      }
-    }
-    if (hydratedForm === undefined) {
-      return false;
-    }
-    for (const form of forms) {
-      delete form.dataset['e2eHydratedLogin'];
-    }
-    const hydratedSince = Number(hydratedForm.dataset['e2eHydratedSince']);
-    if (!Number.isFinite(hydratedSince)) {
-      hydratedForm.dataset['e2eHydratedSince'] = String(performance.now());
-      return false;
-    }
-    if (performance.now() - hydratedSince < 1000) {
-      return false;
-    }
-    hydratedForm.dataset['e2eHydratedLogin'] = 'true';
-    return true;
-  });
+  await hydratedLoginForm(page).waitFor({ state: 'visible' });
 };
 
 const login = async (page: Page, language: 'cs' | 'en', credentials: AuthenticationFixture['credentials']) => {

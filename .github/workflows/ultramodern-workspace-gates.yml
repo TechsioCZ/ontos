@@ -260,7 +260,7 @@ jobs:
             (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
             inputs.base-ref == 'demo/sales-crm')) }}
         run: |
-          if [[ "$BUILD_STABLE" == true ]]; then shards='[0,1,2,3,4,5,6]'; else shards='[]'; fi
+          if [[ "$BUILD_STABLE" == true ]]; then shards='[0,1,2,3,4,5,6,7,8,9,10]'; else shards='[]'; fi
           echo "shards=$shards" >>"$GITHUB_OUTPUT"
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
@@ -474,8 +474,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # Six source rows plus the other first-wave jobs need 21 runners; keep every row within the 20-runner budget.
-      max-parallel: 5
       matrix:
         include: ${{ fromJSON(needs.ci-plan.outputs.source) }}
     steps:
@@ -716,6 +714,14 @@ jobs:
           fetch-depth: ${{ matrix.fetch_depth || 1 }}
           persist-credentials: false
 
+      # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
+      # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
+      - name: Install xmllint for the Channel Publication XML checks
+        id: channel-xml
+        background: true
+        if: contains(toJSON(matrix), 'channel-publication')
+        run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
+
       # Reuses the lockfile check of the first build shard (install-app lockfile-verdict); only a job that needs
       # the build job reads it, and a job without that need, or whose build job did not succeed, checks freshly.
       - name: Install the app workspace
@@ -740,11 +746,8 @@ jobs:
         # shellcheck disable=SC2086 # REQUIRED_UNITS is a list of separate unit paths.
         run: bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output $REQUIRED_UNITS
 
-      # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
-      # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
-      - name: Install xmllint for the Channel Publication XML checks
-        if: contains(toJSON(matrix), 'channel-publication')
-        run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
+      - name: Require xmllint before testing Channel Publication
+        wait: channel-xml
 
       - name: Run ${{ matrix.name }}
         working-directory: app
@@ -1101,6 +1104,8 @@ jobs:
       # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
       # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
       - name: Install xmllint for the Channel Publication XML checks
+        id: channel-xml
+        background: true
         if: contains(toJSON(matrix), 'channel-publication')
         run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
 
@@ -1127,6 +1132,24 @@ jobs:
         run: |
           bash scripts/ci/restore-node-unit-artifacts.sh "$RUNNER_TEMP/native-composition-units"
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
+
+      - name: Download this run's service images and migrated database while installing the workspace
+        id: integration-archive
+        if: matrix.suite == 'integration'
+        background: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
+        run: |
+          for attempt in 1 2 3; do
+            rm -rf "$INTEGRATION_DATABASE_ARCHIVE"
+            status=0
+            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE" || status=$?
+            if [ "$status" = 0 ]; then break; fi
+            if [ "$attempt" = 3 ]; then exit "$status"; fi
+            echo "::warning::the integration database download attempt $attempt ended with status $status; retrying"
+          done
 
       # Only independent clusters pull. Every owner row uses the images exported with its database.
       - name: Pull integration service images
@@ -1181,8 +1204,10 @@ jobs:
       - name: Wait for integration service images
         wait: integration-images
 
-      # The producer has already pulled the pinned images and migrated the database. Start independent
-      # clusters from those exact images while Node artifacts unpack, without another registry admission.
+      - name: Wait for the same-run service archive
+        wait: integration-archive
+
+      # Starting SpiceDB needs the local TLS certificate, unlike downloading this run's archive.
       - name: Restore this run's service images and migrated database into independent worker clusters
         id: integration-workers
         if: matrix.suite == 'integration'
@@ -1190,19 +1215,9 @@ jobs:
         timeout-minutes: 15
         working-directory: app
         env:
-          GH_TOKEN: ${{ github.token }}
           ONTOS_CI_ISOLATED_WORKERS: '2'
           INTEGRATION_DATABASE_ARCHIVE: ${{ runner.temp }}/integration-database
-        run: |
-          for attempt in 1 2 3; do
-            rm -rf "$INTEGRATION_DATABASE_ARCHIVE"
-            status=0
-            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE" || status=$?
-            if [ "$status" = 0 ]; then break; fi
-            if [ "$attempt" = 3 ]; then exit "$status"; fi
-            echo "::warning::the integration database download attempt $attempt ended with status $status; retrying"
-          done
-          bash scripts/ci/restore-integration-workers.sh
+        run: bash scripts/ci/restore-integration-workers.sh
 
       - name: Start fresh PostgreSQL and SpiceDB services
         if: matrix.suite == 'bootstrap' || matrix.suite == 'browser' || matrix.suite == 'database'
@@ -1289,6 +1304,18 @@ jobs:
           ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
           ULTRAMODERN_ZEROPS_SERVICE: migrator
         run: mise exec -- sh scripts/prove-zerops-migrator-artifact.sh "$RUNNER_TEMP/zerops-migrator-artifact"
+
+      - name: Wait for the Chromium install
+        wait: chromium-install
+
+      # The reference page specs serve their own requests and write traces in their own package. They need
+      # Chromium but neither a database nor a running Shell, so start them before the browser row migrates.
+      - name: Run the reference storefront's browser checks without retries
+        id: reference-browser
+        background: true
+        if: matrix.suite == 'browser'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
 
       # Bootstrap already migrated and verified every owner through its assembled stage entry point. The
       # database producer migrates once for every owner row, whose isolated workers restore its archive; the
@@ -1394,9 +1421,8 @@ jobs:
           ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
         run: mise exec -- pnpm node:proof
 
-      # `wait` always runs, including on rows without browser tests where the install was skipped.
-      - name: Wait for the Chromium install
-        wait: chromium-install
+      - name: Require xmllint before testing Channel Publication
+        wait: channel-xml
 
       # The slowest successful lane's tests took 728 s; Owner Integration 10/13 hung past 2050 s in three of thirty
       # runs and lost its runner. Twenty minutes turns a hang into a red step that prints its diagnostics below.
@@ -1458,11 +1484,8 @@ jobs:
         working-directory: app
         run: mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront
 
-      # The reference storefront's own page components, rendered by the spec itself with JavaScript on and off.
-      - name: Run the reference storefront's browser checks without retries
-        if: matrix.suite == 'browser'
-        working-directory: app
-        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
+      - name: Wait for the reference storefront browser checks
+        wait: reference-browser
 
       # Diagnostics are named per attempt: a re-run that fails again keeps both failures' evidence, and an
       # upload under a name the run already holds would fail instead of keeping either.
@@ -1565,7 +1588,6 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-24.04
-    # The longest successful row took 857 s.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1579,9 +1601,7 @@ jobs:
   # proof (ci-plan's stageUnits) builds them here and Workspace gates requires them, so every run that can prove a
   # release carries them; the release takes them from that run by identity (scripts/zerops/reuse-shard-units.sh
   # take-units) instead of rebuilding them, and only that run's jobs can upload into it. The Shell builds alone in
-  # shard 0; the modules are dealt over the two build lanes of shards 1-6 by their measured build seconds
-  # (scripts/zerops/build-shard-units.mts: at most about 245 s a lane, real builds run up to 1.6x that). They start
-  # with the plan, not after lint, so they end (about +10 min) well before the slowest owner row.
+  # shard 0; the remaining shards deal modules over two lanes each by measured build time.
   stage-units:
     name: Build STABLE units (shard ${{ matrix.shard }})
     needs: [ci-plan]
@@ -1593,8 +1613,8 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}
     env: &stage-build-environment
-      # Must equal the number of shards ci-plan's stageUnits lists.
-      SHARDS: 7
+      # Must match the plan's stageUnits list; build-shard-units.test.mts checks both.
+      SHARDS: 11
       BUILD_JOBS: '2'
       # The build environment app/zerops.yaml declares for STABLE (scripts/zerops/build-environment.sh); every unit's
       # identity hashes it, so the release's identity step declares the same.
@@ -1647,7 +1667,12 @@ jobs:
           retention-days: 7
 
   stage-runtime:
-    name: Prove STABLE app runtime
+    # Both proofs consume the same immutable bundles. Alpine installs its own dependencies in Docker.
+    name: Prove STABLE app runtime (${{ matrix.runtime }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [host, alpine]
     needs: [stage-units]
     if: ${{ !cancelled() && needs.stage-units.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -1665,6 +1690,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the app workspace
+        if: matrix.runtime == 'host'
         uses: ./.github/actions/install-app
         with:
           install-args: --trust-lockfile
@@ -1676,6 +1702,7 @@ jobs:
           path: ${{ runner.temp }}/stable-units
 
       - name: Import every packaged entry without excluded dependencies
+        if: matrix.runtime == 'host'
         working-directory: app
         run: |
           for archive in "$RUNNER_TEMP"/stable-units/*/units.tar.zst; do
@@ -1684,6 +1711,7 @@ jobs:
           mise exec -- node scripts/zerops/prove-app-runtime.mts
 
       - name: Render Sales customers and Symmy imports from the STABLE bundles
+        if: matrix.runtime == 'host'
         working-directory: app
         timeout-minutes: 1
         run: NODE_ENV=production mise exec -- node ../.github/workflows/support/sales-renderers.mjs
@@ -1691,6 +1719,7 @@ jobs:
       # Prove and pack the actual musl installation here, off the deployment path. No runner installation,
       # Docker socket, checkout credentials or service configuration enters the native build.
       - name: Build and boot the Alpine release from this run's units
+        if: matrix.runtime == 'alpine'
         env: *stage-build-environment
         run: |
           test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
@@ -1707,6 +1736,7 @@ jobs:
             "$release_image" sh /build-native.sh
 
       - name: Upload the proven Alpine release
+        if: matrix.runtime == 'alpine'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zerops-native
@@ -1717,6 +1747,7 @@ jobs:
           retention-days: 7
 
       - name: Upload the proven Alpine dependency store
+        if: matrix.runtime == 'alpine'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zerops-dependencies

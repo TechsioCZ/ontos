@@ -446,13 +446,14 @@ it('launches package and root suites with the assigned lane and propagates failu
       '--exclude',
       'tests/integration/privacy-composition-drain.test.ts',
     ]);
-    for (const [task, file] of [
+    for (const [task, file, pattern] of [
       ['whole:organization', 'organization-source-customer-owner-conformance'],
       ['whole:organization-identity', 'organization-source-customer-identity-conformance'],
       ['whole:customer-readback', 'symmy-c14-customer-owner-conformance'],
       ['whole:customer-roundtrip', 'symmy-c14-customer-roundtrip-conformance'],
       ['whole:pricing-routes', 'symmy-c14-pricing-routes-conformance'],
-      ['whole:retail-search-metrics', 'commerce-search-metrics'],
+      ['whole:retail-search-metrics', 'commerce-search-metrics', '^E5/I4: signed Retail price,'],
+      ['whole:retail-search-metrics-rest', 'commerce-search-metrics', '^(?!E5/I4: signed Retail price,)'],
       ['whole:migrator-owner-access', 'migrator-runtime-owner-access'],
       ['whole:stage-recovery', 'stage-recovery-lifecycle'],
       ['whole:vat-deploy-sequence', 'vat-deploy-sequence'],
@@ -470,6 +471,7 @@ it('launches package and root suites with the assigned lane and propagates failu
         `scripts/integration/${file}.test.mts`,
         workerLimit,
         '1',
+        ...(pattern === undefined ? [] : ['-t', pattern]),
       ]);
     }
     execFileSync('/bin/bash', [script, '--task', 'whole:shell-hosted-native'], { env: launchEnvironment });
@@ -750,6 +752,7 @@ esac
           'whole:reviewed-people-apply',
           './apps/shell-super-app#21/30',
           'whole:retail-search-metrics',
+          'whole:retail-search-metrics-rest',
           'whole:retail-profile-atomicity',
         ]),
         PATH: `${directory}:${testPath}`,
@@ -758,6 +761,7 @@ esac
     expect(readFileSync(commands, 'utf-8').trimEnd().split('\n')).toEqual([
       'reviewed-start 1',
       'reviewed-end 1',
+      'metrics 1',
       'metrics 1',
       'profile 1',
       'numbered 1',

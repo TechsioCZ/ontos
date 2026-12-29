@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { knownTask, SHELL_CART_WORLDS, taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { knownTask, SHELL_CART_TASKS, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiWorkspacePackage } from '../plan-ci-checks.mts';
 import { matchingPackages, planCiChecks } from '../plan-ci-checks.mts';
@@ -78,7 +78,8 @@ const unitCommands = (selection: ReturnType<typeof plan>) =>
 const TYPECHECK = 'Typecheck and OntOS API Boundary Rules';
 const ROOT_TOOLING_FILE = 'app/scripts/check-local.mts';
 const STAGE_WORKFLOW = '.github/workflows/zerops-stage.yml';
-const TOOLING_ROWS = [1, 2, 3].map((shard) => `Repository Tooling Tests (${shard}/3)`);
+const RETAIL_METRICS = 'whole:retail-search-metrics';
+const TOOLING_ROWS = Array.from({ length: 5 }, (_, index) => `Repository Tooling Tests (${String(index + 1)}/5)`);
 const STAGE_ROWS = [...TOOLING_ROWS, 'Storefront Artifact Native Tests'];
 /** A scoped plan builds no unit, starts no service and always runs its source rows, the static contracts and lint. */
 const SCOPED = {
@@ -222,7 +223,7 @@ it('selects the repository tooling suite for every lint regression script on bot
       });
       for (const [index, row] of TOOLING_ROWS.entries()) {
         expect(selected.source.find(({ name }) => name === row)?.commands, script).toContain(
-          `bash scripts/ci/rstest-weighted-shard.sh ${String(index + 1)}/3 scripts`,
+          `bash scripts/ci/rstest-weighted-shard.sh ${String(index + 1)}/${String(TOOLING_ROWS.length)} scripts`,
         );
       }
     }
@@ -337,7 +338,7 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
 
 it('selects each Shell storefront whole task exactly once whenever Shell is affected, and never otherwise', () => {
   const storefrontTasks = [
-    ...SHELL_CART_WORLDS.map((world) => `whole:shell-${world}`),
+    ...SHELL_CART_TASKS.map((task) => `whole:${task}`),
     'whole:storefront-acceptance',
     'whole:storefront-price-markets',
     'whole:storefront-price-availability',
@@ -374,7 +375,7 @@ it('selects the root suites for a change confined to app/scripts and keeps the r
   expect(scripts.affectedPackages).toEqual(['app']);
   // The repository tooling tests are source rows; the root integration tasks prove the rest, next to the bootstrap
   // row every affected plan keeps.
-  expect(names(scripts.source).filter((name) => name.startsWith('Repository Tooling Tests'))).toHaveLength(3);
+  expect(names(scripts.source).filter((name) => name.startsWith('Repository Tooling Tests'))).toEqual(TOOLING_ROWS);
   const rootTasks = ownerTasks(templates.integration).filter(
     (task) => task.startsWith('root:') || ['whole:customer-readback', 'whole:customer-roundtrip'].includes(task),
   );
@@ -383,7 +384,10 @@ it('selects the root suites for a change confined to app/scripts and keeps the r
   expect(scripts.integration.filter(({ suite }) => suite === 'browser')).toEqual([]);
   const selected = ownerTasks(scripts.integration);
   expect(selected).toEqual(expect.arrayContaining(rootTasks));
-  expect(selected.filter((task) => task === 'whole:retail-search-metrics')).toHaveLength(1);
+  expect(selected.filter((task) => task.startsWith(RETAIL_METRICS)).toSorted()).toEqual([
+    RETAIL_METRICS,
+    `${RETAIL_METRICS}-rest`,
+  ]);
   expect(selected.every((task) => task.startsWith('root:') || task.startsWith('whole:'))).toBe(true);
   expect(selected.some((task) => task.startsWith('whole:privacy') || task === 'whole:pricing')).toBe(false);
   // The root package is in no unit row (`--filter '!.'`), and app/scripts/check-ci-gates.sh requires the workspace
@@ -515,7 +519,8 @@ const ROOT_TASKS = [
   'whole:organization',
   'whole:organization-identity',
   'whole:pricing-routes',
-  'whole:retail-search-metrics',
+  RETAIL_METRICS,
+  `${RETAIL_METRICS}-rest`,
 ];
 const MIGRATION_PROOF_TASKS = [
   'whole:migrator-owner-access',

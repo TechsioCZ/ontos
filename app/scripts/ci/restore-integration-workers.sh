@@ -28,16 +28,19 @@ jq -e --arg revision "$GITHUB_SHA" --arg database "$POSTGRES_DB" --arg user "$PO
 bash scripts/ci/start-integration-workers.sh
 
 restore_worker() {
-  local database="ontos-ci-db-$1"
+  local database="ontos-ci-db-$1" baseline_pid status=0
   # The initdb-created administrator already exists; its ALTER ROLE from the dump
   # remains. All other login roles, role memberships, ownership and grants are restored.
   docker exec --interactive "$database" psql --username "$POSTGRES_USER" --dbname postgres \
     --set ON_ERROR_STOP=1 <"$INTEGRATION_DATABASE_ARCHIVE/roles.sql" >/dev/null
-  # Restoring into an existing database copies its contents, not its database-level ACL. Let the
-  # archive create the database too, including the source's REVOKE TEMPORARY FROM PUBLIC.
+  # Once the roles exist, restore the baseline and data-free template into separate databases
+  # in parallel. Let the archive create the baseline so its ACL includes REVOKE TEMPORARY FROM PUBLIC.
   docker exec --interactive "$database" pg_restore --username "$POSTGRES_USER" --dbname postgres \
-    --create --exit-on-error <"$INTEGRATION_DATABASE_ARCHIVE/database.dump"
-  bash scripts/ci/prepare-schema-template.sh "$database" "$INTEGRATION_DATABASE_ARCHIVE/database.dump"
+    --create --exit-on-error <"$INTEGRATION_DATABASE_ARCHIVE/database.dump" &
+  baseline_pid=$!
+  bash scripts/ci/prepare-schema-template.sh "$database" "$INTEGRATION_DATABASE_ARCHIVE/database.dump" || status=$?
+  wait "$baseline_pid" || status=$?
+  return "$status"
 }
 
 pids=()

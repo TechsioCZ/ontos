@@ -15,6 +15,7 @@ const GATES_WORKFLOW = path.resolve(APP, '../.github/workflows/ultramodern-works
 const DIGEST = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 const IDENTITY_STEP = 'Write the unit identities';
+const NATIVE_STEP = "Build and boot the Alpine release from this run's units";
 const BUILD_STEP = "Build the shard's STABLE units";
 const DOWNLOAD_STEP = "Download this run's STABLE bundles";
 const UNITS_ARCHIVE = 'units.tar.zst';
@@ -46,7 +47,11 @@ const ReleaseSchema = Schema.Struct({
 const GatesSchema = Schema.Struct({
   jobs: Schema.Struct({
     'ci-plan': Schema.Struct({ steps: Schema.Array(StepSchema) }),
-    'stage-runtime': Schema.Struct({ ...JobSchema.fields, steps: Schema.Array(StepWithInputsSchema) }),
+    'stage-runtime': Schema.Struct({
+      ...JobSchema.fields,
+      steps: Schema.Array(StepWithInputsSchema),
+      strategy: Schema.Struct({ matrix: Schema.Struct({ runtime: Schema.Array(Schema.String) }) }),
+    }),
     'stage-units': Schema.Struct({
       ...JobSchema.fields,
       steps: Schema.Array(StepWithInputsSchema),
@@ -204,9 +209,7 @@ it.layer(NodeServices.layer)((suite) => {
       const { deliver } = jobs;
       const { 'stage-runtime': runtime, 'stage-units': stageUnits } = yield* gates;
       const identity = deliver.steps.find((candidate) => candidate.name === IDENTITY_STEP);
-      const native = runtime.steps.find(
-        (candidate) => candidate.name === "Build and boot the Alpine release from this run's units",
-      );
+      const native = runtime.steps.find((candidate) => candidate.name === NATIVE_STEP);
       expect(native?.env).toEqual(stageUnits.env);
       for (const name of [
         'ONTOS_PUBLIC_ORIGIN',
@@ -217,9 +220,27 @@ it.layer(NodeServices.layer)((suite) => {
         expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
       }
       expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
+    }),
+  );
+  suite.effect('requires both STABLE runtime proofs and publishes only the native outputs from Alpine', () =>
+    Effect.gen(function* runtimeWiring() {
+      const { 'stage-runtime': runtime, 'stage-units': stageUnits } = yield* gates;
+      expect(runtime.strategy.matrix.runtime.toSorted()).toEqual(['alpine', 'host']);
+      const native = runtime.steps.find((step) => step.name === NATIVE_STEP);
+      expect(native?.if).toBe("matrix.runtime == 'alpine'");
+      for (const name of [
+        'Import every packaged entry without excluded dependencies',
+        'Render Sales customers and Symmy imports from the STABLE bundles',
+      ]) {
+        expect(runtime.steps.find((step) => step.name === name)?.if, name).toBe("matrix.runtime == 'host'");
+      }
+      for (const upload of ['Upload the proven Alpine release', 'Upload the proven Alpine dependency store']) {
+        expect(runtime.steps.find((step) => step.name === upload)?.if, upload).toBe(native?.if);
+      }
       // Both layers come from the runtime proof of the same shards.
       const download = runtime.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
       expect(runtime.needs).toContain('stage-units');
+      expect(download?.if).toBeUndefined();
       expect(runtime.steps.find((step) => step.name === 'Upload the proven Alpine release')?.with?.['name']).toBe(
         'zerops-native',
       );

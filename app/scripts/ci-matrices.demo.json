@@ -37,9 +37,11 @@
         "app/scripts/tests/zerops-deployment.fixture.mts"
       ],
       "source": [
-        "Repository Tooling Tests (1/3)",
-        "Repository Tooling Tests (2/3)",
-        "Repository Tooling Tests (3/3)",
+        "Repository Tooling Tests (1/5)",
+        "Repository Tooling Tests (2/5)",
+        "Repository Tooling Tests (3/5)",
+        "Repository Tooling Tests (4/5)",
+        "Repository Tooling Tests (5/5)",
         "Storefront Artifact Native Tests"
       ]
     },
@@ -53,9 +55,11 @@
       ],
       "source": [
         "Typecheck and OntOS API Boundary Rules",
-        "Repository Tooling Tests (1/3)",
-        "Repository Tooling Tests (2/3)",
-        "Repository Tooling Tests (3/3)",
+        "Repository Tooling Tests (1/5)",
+        "Repository Tooling Tests (2/5)",
+        "Repository Tooling Tests (3/5)",
+        "Repository Tooling Tests (4/5)",
+        "Repository Tooling Tests (5/5)",
         "Storefront Artifact Native Tests"
       ]
     }
@@ -91,6 +95,7 @@
     "customer-portal-carriers.test.ts": 24,
     "customer-portal-generic-dispatch.test.ts": 3,
     "demo-newsletter-choice-postgres.test.ts": 1,
+    "drizzle-snapshot-drift.test.mts": 163,
     "email-request-database.test.ts": 1,
     "enrollment-parked-composition.test.ts": 2,
     "enrollment-registration-account.test.ts": 6,
@@ -100,13 +105,14 @@
     "gateway-originator-message-company.test.ts": 14,
     "legacy-context-access-v2.test.ts": 96,
     "module-credential-provisioning.test.ts": 29,
-    "module-entrypoint-boundaries-aggregate": 91,
-    "module-entrypoint-boundaries-catalog": 49,
-    "module-entrypoint-boundaries-clients": 85,
-    "module-entrypoint-boundaries-customer-context": 98,
-    "module-entrypoint-boundaries-governance": 15,
-    "module-entrypoint-boundaries-pricing": 51,
-    "module-entrypoint-boundaries-recovery": 201,
+    "module-entrypoint-boundaries-aggregate": 1,
+    "module-entrypoint-boundaries-catalog": 11,
+    "module-entrypoint-boundaries-clients": 28,
+    "module-entrypoint-boundaries-customer-context": 23,
+    "module-entrypoint-boundaries-governance": 224,
+    "module-entrypoint-boundaries-package-reads": 118,
+    "module-entrypoint-boundaries-pricing": 24,
+    "module-entrypoint-boundaries-recovery": 44,
     "native-human-sessions-contract.test.ts": 1,
     "oauth-acting-authority-full-catalog.test.ts": 191,
     "original-request-diagnostic-postgres.test.ts": 2,
@@ -134,49 +140,111 @@
     "purchase-approval-fresh-proof-postgres-scope.test.ts": 119,
     "retail-enrollment-restart.test.ts": 2,
     "reviewed-people-apply.test.ts": 23,
-    "shell-member-baseline-real-gate.test.ts": 29
+    "shell-member-baseline-real-gate.test.ts": 29,
+    "stage-n1-checkout.test.mts": 181,
+    "zerops-plan-setup.test.mts": 193
   },
   "integration": [
     {
       "suite": "integration",
-      "name": "Owner Integration (Work Tasks and Workforce)",
+      "name": "Owner Integration (storefront-acceptance)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./verticals/work-tasks",
-        "./verticals/workforce",
-        "whole:shell-commerce-storefront-cart-signin-browser",
-        "whole:shell-cart-price-confirmation-guest"
+        "whole:storefront-acceptance"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (Property Portfolio)",
+      "name": "Owner Integration (cart-signin-browser-rest)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "./verticals/property-portfolio",
-        "whole:shell-cart-pricing-journeys-lines",
-        "whole:shell-cart-pricing-journeys-guest"
+        "whole:shell-commerce-storefront-cart-signin-browser-rest"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (Storefront Acceptance)",
+      "name": "Owner Integration (cart-resilience-owner-faults)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:storefront-acceptance",
+        "whole:shell-cart-resilience-owner-faults"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-pricing-journeys-guest-rest)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-pricing-journeys-guest-rest"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-signin-browser)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-commerce-storefront-cart-signin-browser"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-pricing-journeys-lines)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-pricing-journeys-lines"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-resilience-owner-faults-rest)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-resilience-owner-faults-rest"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-recovery-browser)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
         "whole:shell-commerce-storefront-cart-recovery-browser"
       ]
     },
     {
       "suite": "integration",
-      "name": "Owner Integration (Cart owner faults)",
+      "name": "Owner Integration (cart-pricing-journeys-guest)",
       "native-composition": true,
       "lanes": 2,
       "tasks": [
-        "whole:shell-cart-resilience-owner-faults"
+        "whole:shell-cart-pricing-journeys-guest"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-price-confirmation-guest)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-price-confirmation-guest"
+      ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (cart-pricing-journeys-lines-rest)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:shell-cart-pricing-journeys-lines-rest",
+        "./verticals/work-tasks",
+        "./verticals/workforce",
+        "./verticals/property-portfolio"
       ]
     }
   ],

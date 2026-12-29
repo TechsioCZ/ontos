@@ -77,6 +77,7 @@ const CATALOG_DIRECTORY = 'verticals/catalog';
 const PRIVACY_DIRECTORY = 'verticals/privacy';
 const PRIVACY = '@app/privacy';
 const SHELL_DIRECTORY = 'apps/shell-super-app';
+const unitShard = (command: string) => / --shard (?<shard>\S+)/u.exec(command)?.groups?.['shard'] ?? '';
 /** The task selector of the Shell's integration suite. */
 const SHELL_TASK = `./${SHELL_DIRECTORY}`;
 const PRICING_DIRECTORY = 'verticals/pricing';
@@ -390,9 +391,11 @@ it('gives each matrix job only its own rows and plans a job without rows as skip
     commands
       .split('\n')
       .filter((line) => line.includes(' run test:unit '))
-      .flatMap((line) => matchingPackages(line, workspacePackages)),
+      .flatMap((line) =>
+        matchingPackages(line, workspacePackages).map(({ directory }) => `${directory} ${unitShard(line)}`),
+      ),
   );
-  expect(selected.map(({ directory }) => directory)).toEqual([SHELL_DIRECTORY]);
+  expect(selected.toSorted()).toEqual([`${SHELL_DIRECTORY} 1/2`, `${SHELL_DIRECTORY} 2/2`]);
 });
 
 it('keeps affected selection in shadow mode until explicitly enabled', () => {
@@ -1029,7 +1032,8 @@ it('runs every unit, component or whole suite of every workspace package exactly
       if (manifests.get(directory)?.[script] === undefined) {
         expect(line, directory).toContain('--if-present');
       } else {
-        runs.push(`${directory} ${script}`);
+        const shard = unitShard(line);
+        runs.push(shard === '' ? `${directory} ${script}` : `${directory} ${script} ${shard}`);
       }
     }
   }
@@ -1038,7 +1042,11 @@ it('runs every unit, component or whole suite of every workspace package exactly
     if (split.length === 0 && scripts['test'] !== undefined) {
       return [`${directory} test`];
     }
-    return split.map((script) => `${directory} ${script}`);
+    return split.flatMap((script) =>
+      directory === SHELL_DIRECTORY && script === 'test:unit'
+        ? [`${directory} ${script} 1/2`, `${directory} ${script} 2/2`]
+        : [`${directory} ${script}`],
+    );
   });
   // Exact equality rejects duplicates, omissions and whole-suite runs on top of split suites.
   expect(runs.toSorted()).toEqual(required.toSorted());

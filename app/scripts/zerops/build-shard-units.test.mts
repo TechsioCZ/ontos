@@ -57,6 +57,9 @@ it.layer(NodeServices.layer)((suite) => {
       // The plan lists exactly the shards SHARDS deals.
       expect(planned).toEqual(Array.from({ length: shards }, (_, shard) => shard));
       expect(dealt[SHELL_SHARD]).toEqual([SHELL_ID]);
+      for (const units of dealt) {
+        expect(units.length).toBeGreaterThan(0);
+      }
       const built = dealt.flat().filter((unit) => unit !== SHELL_ID);
       expect(built.toSorted()).toEqual([...modules].toSorted());
     }),
@@ -76,18 +79,33 @@ const NEW_MODULE = 'new-module';
 const isMeasured = (unit: string) => MODULE_BUILD_SECONDS.has(unit);
 const shardSeconds = (units: readonly string[]) => units.reduce((total, unit) => total + moduleSeconds(unit), 0);
 
+// Replay the shard's actual xargs order: each next build starts on the first lane to finish.
+const slowestLaneSeconds = (units: readonly string[]) => {
+  const lanes = Array.from({ length: BUILD_LANES }, () => 0);
+  for (const unit of units) {
+    const firstFree = Math.min(...lanes);
+    lanes[lanes.indexOf(firstFree)] = firstFree + moduleSeconds(unit);
+  }
+  return Math.max(...lanes);
+};
+
 it.layer(NodeServices.layer)((suite) => {
   suite.effect('balances the module shards by measured build seconds, not by count', () =>
     Effect.gen(function* balancedShards() {
       const modules = yield* readReleaseModules;
       const shards = (yield* readBuildJob).job.env.SHARDS;
-      const loads = buildShardUnits(modules, shards).slice(1).map(shardSeconds);
+      const runners = buildShardUnits(modules, shards).slice(1);
+      const loads = runners.map(shardSeconds);
       const longest = Math.max(...modules.map(moduleSeconds));
       // Longest-first dealing ends every shard within one module's build of the others.
       expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(longest);
-      // The gates' stage-units start with the plan and must end well before the slowest owner row (about +1100 s):
-      // with two lanes a shard and real builds up to 1.6x the table, the slowest lane stays under 300 s.
-      expect(Math.max(...loads) / BUILD_LANES).toBeLessThan(300);
+      // An average hides a long final build. Include new, unmeasured modules in the full lane budget.
+      expect(Math.max(...runners.map(slowestLaneSeconds))).toBeLessThan(300);
+      // The measured work alone should land within one short build of its best possible split.
+      const measured = modules.filter(isMeasured);
+      const ideal = Math.max(shardSeconds(measured) / (runners.length * BUILD_LANES), ...measured.map(moduleSeconds));
+      const peak = Math.max(...runners.map((units) => slowestLaneSeconds(units.filter(isMeasured))));
+      expect(peak - ideal).toBeLessThanOrEqual(Math.min(...measured.map(moduleSeconds)));
     }),
   );
 

@@ -625,34 +625,30 @@ const seedTenant = (
         )
         .pipe(Effect.orDie);
     }
+    // Keep every generated identity and the principal-before-binding order, but send each set once per tenant.
+    const people = [];
     for (const persona of PERSONAS) {
       const person =
         input.personas.get(persona) ?? (yield* Effect.die(new Error(`The P14 fixture has no seeded ${persona}`)));
-      const kind = principalKindOf(persona);
-      yield* admin
-        .unsafe(
-          `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-           values ('${person.principalId}', '${input.tenantId}', '${kind}', 'P14 ${persona}', 'active')`,
-        )
-        .pipe(Effect.orDie);
-      yield* admin
-        .unsafe(
-          `insert into core.principal_auth_bindings
-             (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider,
-              subject_type, provider_subject_id, status)
-           values ('${person.authBindingId}', '${input.tenantId}', '${person.principalId}',
-                   '${STAFF_AUTHENTICATION_NAMESPACE_ID}', 'fixture', 'user', 'seed-${persona}-${person.principalId}', 'active')`,
-        )
-        .pipe(Effect.orDie);
+      people.push({ ...person, kind: principalKindOf(persona), persona });
     }
-    for (const moduleKey of input.moduleKeys) {
-      yield* admin
-        .unsafe(
-          `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
-           values (gen_random_uuid(), '${input.tenantId}', '${moduleKey}', 'active')`,
-        )
-        .pipe(Effect.orDie);
-    }
+    const encodedPeople = jsonText(people);
+    yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+      select "principalId", ${input.tenantId}, kind, 'P14 ' || persona, 'active'
+      from jsonb_to_recordset(${encodedPeople}::jsonb) as people("principalId" uuid, kind text, persona text)`.pipe(
+      Effect.orDie,
+    );
+    yield* admin`insert into core.principal_auth_bindings
+      (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider,
+       subject_type, provider_subject_id, status)
+      select "authBindingId", ${input.tenantId}, "principalId", ${STAFF_AUTHENTICATION_NAMESPACE_ID},
+             'fixture', 'user', 'seed-' || persona || '-' || "principalId"::text, 'active'
+      from jsonb_to_recordset(${encodedPeople}::jsonb) as people("authBindingId" uuid, "principalId" uuid, persona text)`.pipe(
+      Effect.orDie,
+    );
+    yield* admin`insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
+      select gen_random_uuid(), ${input.tenantId}, module_key, 'active'
+      from jsonb_array_elements_text(${jsonText(input.moduleKeys)}::jsonb) as modules(module_key)`.pipe(Effect.orDie);
   });
 
 const insertMembership = (
@@ -1795,15 +1791,15 @@ export const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
     if (options.changedFullAccess === true) {
       yield* labelled('change-full-access', changeFullAccess(graph, yield* scopeFor('owner')));
     }
-    // One reconcile of the tenant through the single Core writer, exactly as a command would.
+    // The writer fences and verifies one tenant at a time. These two tenants share neither a fence nor tuples;
+    // wait for both complete reconciles before opening any gate.
     yield* labelled(
       'reconcile',
-      Effect.gen(function* reconcileTenants() {
-        if (includeForeignTenant) {
-          yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('foreignOwner') });
-        }
-        yield* graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') });
-      }),
+      Effect.forEach(
+        includeForeignTenant ? (['foreignOwner', 'owner'] as const) : (['owner'] as const),
+        (persona) => scopeFor(persona).pipe(Effect.flatMap((scope) => graph.writer.reconcileTenant({ scope }))),
+        { concurrency: 2, discard: true },
+      ),
     );
 
     const liveContext = yield* labelled('gate', buildGateContext({ configuration, executor: graph.executor }));

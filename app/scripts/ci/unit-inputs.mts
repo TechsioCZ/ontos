@@ -256,6 +256,10 @@ const NOTHING: Reach = { directories: [], files: [], packages: [] };
  * A regex literal can confuse this scanner, so import references are always read from the full text.
  */
 const withoutComments = (text: string) => {
+  if (!/\/[/*]/u.test(text)) {
+    return text;
+  }
+  let start = 0;
   let output = '';
   let quote = '';
   let index = 0;
@@ -264,23 +268,23 @@ const withoutComments = (text: string) => {
     const next = text[index + 1] ?? '';
     if (quote !== '') {
       const escaped = char === '\\';
-      output += escaped ? `${char}${next}` : char;
       if (!escaped && (char === quote || (char === '\n' && quote !== '`'))) {
         quote = '';
       }
       index += escaped ? 2 : 1;
     } else if (char === '/' && (next === '/' || next === '*')) {
+      output += text.slice(start, index);
       const end = text.indexOf(next === '/' ? '\n' : '*/', index + 2);
       index = end === -1 ? text.length : end + (next === '/' ? 0 : 2);
+      start = index;
     } else {
       if (char === '"' || char === "'" || char === '`') {
         quote = char;
       }
-      output += char;
       index += 1;
     }
   }
-  return output;
+  return output + text.slice(start);
 };
 /** A match's `value` group, if the pattern names one. */
 const groupValue = (match: RegExpMatchArray | null): string | undefined => {

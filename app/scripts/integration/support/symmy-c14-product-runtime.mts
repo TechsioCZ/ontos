@@ -5,20 +5,19 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ActiveApplicationCompositionSnapshotSchema,
-  OntosDeploymentIdentitySchema,
-  OntosModuleDeploymentContractSchema,
-  OntosShellRuntimeContractSchema,
-  applicationCompositionContentRevision,
   validateActiveApplicationCompositionSnapshot,
-} from '@app/core-runtime';
+} from '@app/core-runtime/modules/active-application-composition';
+import { OntosDeploymentIdentitySchema, OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 import type {
   ActiveApplicationCompositionSnapshot,
   ActiveApplicationCompositionUnavailableError,
   OntosModuleDeploymentContract,
 } from '@app/core-runtime';
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { OntosShellRuntimeContractSchema } from '../../../packages/core-runtime/src/modules/application-composition.ts';
+import { applicationCompositionContentRevision } from '../../../packages/core-runtime/src/modules/application-composition-catalog.ts';
 import { providesRequiredOperationContracts } from '../../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
-import { NodeHttpServer } from '@effect/platform-node';
+import { make as makeNodeHttpServer } from '@effect/platform-node/NodeHttpServer';
 import type { PgClient } from '@effect/sql-pg';
 import {
   Array as EffectArray,
@@ -29,7 +28,6 @@ import {
   Effect,
   Fiber,
   FileSystem,
-  Layer,
   Option,
   Order,
   Path,
@@ -90,31 +88,33 @@ const fixturePortBlock = 2000;
 const FixturePortLane = Config.Int('ONTOS_CI_WORKER_SLOT').pipe(Config.withDefault(0));
 const handedOutPorts = new Set<number>();
 
+// A reservation needs only the scoped listener, not a new HTTP platform and Node service layer.
 const bindFixturePort = (port: number) =>
-  Layer.build(NodeHttpServer.layer(createServer, { host: '127.0.0.1', port })).pipe(Effect.as(port), Effect.option);
+  Effect.isSuccess(makeNodeHttpServer(createServer, { host: '127.0.0.1', port }));
 
 /**
  * Allocates `count` loopback ports with every listener held open at once, so no two of them, and no
  * other fixture of this lane, can receive the same port. The listeners are released together when this
  * effect completes, immediately before the owner children bind the ports.
  */
-export const nativePortList = (count: number) =>
+export const nativePortList = (
+  count: number,
+): Effect.Effect<readonly number[], Config.ConfigError | SymmyC14ProductFixtureUnavailable> =>
   Effect.scoped(
     Effect.gen(function* allocateFixturePorts() {
       const start = fixturePortBase + (yield* FixturePortLane) * fixturePortBlock;
-      const candidates = Array.from({ length: fixturePortBlock }, (_, index) => start + index).filter(
-        (port) => !handedOutPorts.has(port),
-      );
-      const ports = yield* Effect.reduce(
-        candidates,
-        (): readonly number[] => [],
-        (bound, port) =>
-          bound.length === count
-            ? Effect.succeed(bound)
-            : bindFixturePort(port).pipe(
-                Effect.map(Option.match({ onNone: () => bound, onSome: (free) => [...bound, free] })),
-              ),
-      );
+      const ports: number[] = [];
+      let candidate = start;
+      yield* Effect.whileLoop({
+        body: () => (handedOutPorts.has(candidate) ? Effect.succeed(false) : bindFixturePort(candidate)),
+        step: (bound) => {
+          if (bound) {
+            ports.push(candidate);
+          }
+          candidate += 1;
+        },
+        while: () => ports.length !== count && candidate < start + fixturePortBlock,
+      });
       if (ports.length < count) {
         return yield* unavailable(`Fixture port block ${start} has fewer than ${count} free ports`);
       }
@@ -331,6 +331,7 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
       return cached;
     }
   }
+  yield* fs.makeDirectory(input.cache, { recursive: true });
   const staging = yield* fs.makeTempDirectoryScoped({ directory: input.cache, prefix: `${input.name}-pending-` });
   const pending = path.join(staging, `${input.name}.mjs`);
   const metafile = path.join(staging, 'metafile.json');
@@ -366,7 +367,6 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
   // Keep the native artifacts in their owning package scope for generated package self-imports, outside dist/:
   // a kept unit's outputs are never written.
   const cache = `${directory}/.cache/INTERNAL_C14_PRODUCT`;
-  yield* fs.makeDirectory(cache, { recursive: true });
   // The workspace pins esbuild. Each bundle resolves its imports in the owning package,
   // and the owner bundle embeds the marker.
   const { buildMarker } = contract.deployment;
@@ -430,6 +430,7 @@ const readySchema = Schema.Struct({
   port: Schema.Int,
   type: Schema.Literal('ready'),
 });
+const decodeOwnerReady = Schema.decodeUnknownOption(Schema.fromJsonString(readySchema));
 /** The database identities an owner process may connect as besides the shared runtime role (DATABASE_URL). */
 const ownerIdentityUrlKeys = [
   'ASSORTMENT_DATABASE_URL',
@@ -531,7 +532,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   );
   const nextReady = Effect.gen(function* nextReady() {
     for (;;) {
-      const candidate = Schema.decodeUnknownOption(Schema.fromJsonString(readySchema))(yield* Queue.take(output));
+      const candidate = decodeOwnerReady(yield* Queue.take(output));
       if (Option.isSome(candidate)) {
         return candidate.value;
       }
@@ -590,11 +591,14 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   // The child imports the Symmy host name; the alias below binds it to the contract owner's own host.
   const directory = `${c14AppRoot}/verticals/${contract.deployment.appId}`;
   const cache = `${directory}/node_modules/.cache/INTERNAL_C14_PRODUCT`;
-  yield* fs.makeDirectory(cache, { recursive: true });
   const workerHost = workspace.resolve(`@app/${contract.deployment.appId}/outbox-worker-host`);
+  const [entry, teardown] = yield* Effect.all(
+    [fs.readFileString(workerChild), fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`)],
+    { concurrency: 2 },
+  );
   const identity = createHash('sha256')
-    .update(yield* fs.readFileString(workerChild))
-    .update(yield* fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`))
+    .update(entry)
+    .update(teardown)
     .update(contract.deployment.buildMarker)
     .digest('hex')
     .slice(0, 32);
@@ -602,6 +606,7 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   if (yield* fs.exists(publishedWorker)) {
     return publishedWorker;
   }
+  yield* fs.makeDirectory(cache, { recursive: true });
   const temporary = yield* fs.makeTempDirectoryScoped({ directory: cache, prefix: 'worker-' });
   const artifact = path.join(temporary, 'worker.mjs');
   yield* bundle(

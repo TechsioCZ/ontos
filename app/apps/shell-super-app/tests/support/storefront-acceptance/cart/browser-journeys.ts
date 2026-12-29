@@ -279,7 +279,8 @@ const journeySelector = () => {
   const only = (process.getBuiltinModule('node:process').env['ONTOS_CART_BROWSER_ONLY'] ?? '')
     .split(',')
     .filter((id) => id !== '');
-  return (id: string) => only.length === 0 || only.some((prefix) => id.startsWith(prefix));
+  // Bare selectors are prefixes: `i2.buyer` includes the whole family, while `=i2.buyer` selects just the first visit.
+  return (id: string) => only.length === 0 || only.some((selector) => selector === `=${id}` || id.startsWith(selector));
 };
 
 export const selectedJourneyIds = (ids: readonly string[]) => ids.filter(journeySelector());

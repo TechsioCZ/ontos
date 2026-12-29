@@ -80,6 +80,17 @@ export const visit = (
     language: page.language,
   });
 
+/** The control goes straight to the edge, never through the recording relay. The page still has an exclusive
+ * window for its owner calls, and both reads finish before the next visit or any change to the Product. */
+export const visitWithOwnerName = (
+  context: RunContext,
+  row: string,
+  deployment: StartedDeployment,
+  page: PublishedPage,
+  note: string,
+) =>
+  Effect.all([visit(context, row, deployment, page, note), ownerName(context, deployment, page)], { concurrency: 2 });
+
 /** What a Guest's page must not carry: a cookie of any session, or a redirect to sign in. */
 const anonymous = (response: RawResponse) =>
   headerValues(response, 'set-cookie').length === 0 && headerValues(response, 'location').length === 0;
@@ -150,6 +161,154 @@ const pricedGuest = Effect.fn('E1.pricedGuest')(function* pricedGuest(
   return { artifacts, checks };
 });
 
+const restoreEnglish = Effect.fn('E1.restoreEnglish')(function* restoreEnglish(context: RunContext) {
+  const artifacts: Artifact[] = [];
+  const checks: Check[] = [];
+  const paths = yield* deploymentOfRun(context, PATHS);
+  const english = publishedPage(context, PATHS, { language: 'en' });
+  const czech = publishedPage(context, PATHS, { language: 'cs' });
+  const revise = (revision: number, operation: 'ENABLE' | 'DISABLE') =>
+    changeLanguage(context.acceptance, paths, revision, operation, 'en').pipe(
+      Effect.mapError((failure) => failure.reason),
+    );
+  const disabledRevision = yield* revise(provisionedRevision(paths.fixture), 'DISABLE');
+  const disabledPaths = [english.path, ...english.formerPaths];
+  const disabledAnswers = yield* Effect.forEach(
+    disabledPaths,
+    (path) => visit(context, 'E1-01', paths, { ...english, path }, 'disabled English route'),
+    { concurrency: 'unbounded', discard: false },
+  );
+  for (const { artifact, response } of disabledAnswers) {
+    artifacts.push(artifact);
+    checks.push(
+      neverStored('disabled English route', response),
+      check(
+        'a disabled language discloses no page or redirect',
+        response.status === 404 && headerValues(response, 'location').length === 0,
+        '404 without Location',
+        String(response.status),
+      ),
+    );
+  }
+  const sibling = yield* visit(context, 'E1-01', paths, czech, 'unchanged Czech route while English is off');
+  artifacts.push(sibling.artifact);
+  const active = readPage(sibling.response.body);
+  checks.push(
+    check(
+      'Czech canonical survives without English hreflang',
+      sibling.response.status === 200 &&
+        show(active.canonical) === urlOf(czech) &&
+        !active.alternates.some(({ hreflang }) => hreflang === 'en'),
+      urlOf(czech),
+      show(active.canonical),
+    ),
+  );
+  const enabledRevision = yield* revise(disabledRevision, 'ENABLE');
+  const restored = yield* visit(context, 'E1-01', paths, english, 'English enabled again on the same process');
+  artifacts.push(restored.artifact);
+  const canonical = show(readPage(restored.response.body).canonical);
+  checks.push(
+    neverStored('re-enabled English route', restored.response),
+    check(
+      're-enabling advances the Registry revision',
+      enabledRevision > disabledRevision,
+      `after ${disabledRevision}`,
+      String(enabledRevision),
+    ),
+    check(
+      're-enabled English retains its canonical',
+      restored.response.status === 200 && canonical === urlOf(english),
+      urlOf(english),
+      canonical,
+    ),
+  );
+  yield* context.restart(PATHS);
+  const cold = yield* visit(context, 'E1-01', paths, english, 'first English request after a process restart');
+  artifacts.push(cold.artifact);
+  const afterRestart = show(readPage(cold.response.body).canonical);
+  checks.push(
+    check(
+      'a fresh process serves the same English canonical',
+      cold.response.status === 200 && afterRestart === urlOf(english),
+      urlOf(english),
+      afterRestart,
+    ),
+  );
+  const movedAnswers = yield* Effect.forEach(
+    english.formerPaths,
+    (path) => visit(context, 'E1-01', paths, { ...english, path }, 'reserved alias after restart'),
+    { concurrency: 'unbounded', discard: false },
+  );
+  for (const [index, moved] of movedAnswers.entries()) {
+    const path = english.formerPaths[index] ?? '';
+    artifacts.push(moved.artifact);
+    const [location] = headerValues(moved.response, 'location');
+    checks.push(
+      check(
+        `a fresh process redirects ${path} directly`,
+        moved.response.status === 308 && location === urlOf(english),
+        urlOf(english),
+        location ?? 'missing',
+      ),
+    );
+  }
+  return { artifacts, checks };
+});
+
+const addSlovak = Effect.fn('E1.addSlovak')(function* addSlovak(context: RunContext) {
+  const artifacts: Artifact[] = [];
+  const checks: Check[] = [];
+  const single = yield* deploymentOfRun(context, 'dep-single');
+  const bare = publishedPage(context, 'dep-single');
+  const original = yield* visit(context, 'E1-01', single, bare, 'the original unprefixed Czech page');
+  const expanded = {
+    ...single.fixture,
+    languages: [...single.fixture.languages, { language: 'sk' as const, preferredHost: bare.host, urlSegment: 'sk' }],
+  };
+  const expandedEntry = { client: single.client, fixture: expanded };
+  const created = yield* changeLanguage(
+    context.acceptance,
+    expandedEntry,
+    provisionedRevision(single.fixture),
+    'CREATE',
+    'sk',
+  ).pipe(Effect.mapError((f) => f.reason));
+  const enabled = yield* changeLanguage(context.acceptance, expandedEntry, created, 'ENABLE', 'sk').pipe(
+    Effect.mapError((f) => f.reason),
+  );
+  const retained = yield* visit(context, 'E1-01', single, bare, 'the unprefixed Czech page after enabling Slovak');
+  const empty = yield* visit(
+    context,
+    'E1-01',
+    single,
+    { ...bare, language: 'sk', path: '/sk/sk-product/verejny-produkt' },
+    'no automatic translation or URL',
+  );
+  artifacts.push(original.artifact, retained.artifact, empty.artifact);
+  const unchanged = [original, retained].every(
+    ({ response }) => response.status === 200 && show(readPage(response.body).canonical) === urlOf(bare),
+  );
+  checks.push(
+    check(
+      'adding a language keeps the unprefixed default canonical',
+      unchanged,
+      urlOf(bare),
+      show(readPage(retained.response.body).canonical),
+    ),
+    check(
+      'a language without a representation has no page or alternate',
+      empty.response.status === 404 &&
+        !readPage(retained.response.body).alternates.some((link) => link.hreflang === 'sk'),
+      '404 without Slovak hreflang',
+      String(empty.response.status),
+    ),
+  );
+  yield* changeLanguage(context.acceptance, expandedEntry, enabled, 'DISABLE', 'sk').pipe(
+    Effect.mapError((f) => f.reason),
+  );
+  return { artifacts, checks };
+});
+
 const firstGuest: AcceptanceRunner = {
   id: 'E1-01',
   run: Effect.fn('E1.E1-01')(function* firstGuestPage(context) {
@@ -201,142 +360,17 @@ const firstGuest: AcceptanceRunner = {
     const selected = yield* pricedGuest(context, deployment);
     artifacts.push(...selected.artifacts);
     checks.push(...selected.checks);
-    const paths = yield* deploymentOfRun(context, PATHS);
-    const english = publishedPage(context, PATHS, { language: 'en' });
-    const czech = publishedPage(context, PATHS, { language: 'cs' });
-    const revise = (revision: number, operation: 'ENABLE' | 'DISABLE') =>
-      changeLanguage(context.acceptance, paths, revision, operation, 'en').pipe(
-        Effect.mapError((failure) => failure.reason),
-      );
-    const disabledRevision = yield* revise(provisionedRevision(paths.fixture), 'DISABLE');
-    const disabledPaths = [english.path, ...english.formerPaths];
-    const disabledAnswers = yield* Effect.forEach(
-      disabledPaths,
-      (path) => visit(context, 'E1-01', paths, { ...english, path }, 'disabled English route'),
-      { concurrency: 'unbounded', discard: false },
+    // The global single-read checks above must stand alone. The language changes below use separate Tenants,
+    // Registry journals, client Principals and deployment processes; each deployment's visits stay in order.
+    // A failure in one chain must not interrupt the other's restart or final language change.
+    const [pathsExit, singleExit] = yield* Effect.all(
+      [Effect.exit(restoreEnglish(context)), Effect.exit(addSlovak(context))],
+      { concurrency: 2 },
     );
-    for (const { artifact, response } of disabledAnswers) {
-      artifacts.push(artifact);
-      checks.push(
-        neverStored('disabled English route', response),
-        check(
-          'a disabled language discloses no page or redirect',
-          response.status === 404 && headerValues(response, 'location').length === 0,
-          '404 without Location',
-          String(response.status),
-        ),
-      );
-    }
-    const sibling = yield* visit(context, 'E1-01', paths, czech, 'unchanged Czech route while English is off');
-    artifacts.push(sibling.artifact);
-    const active = readPage(sibling.response.body);
-    checks.push(
-      check(
-        'Czech canonical survives without English hreflang',
-        sibling.response.status === 200 &&
-          show(active.canonical) === urlOf(czech) &&
-          !active.alternates.some(({ hreflang }) => hreflang === 'en'),
-        urlOf(czech),
-        show(active.canonical),
-      ),
-    );
-    const enabledRevision = yield* revise(disabledRevision, 'ENABLE');
-    const restored = yield* visit(context, 'E1-01', paths, english, 'English enabled again on the same process');
-    artifacts.push(restored.artifact);
-    const canonical = show(readPage(restored.response.body).canonical);
-    checks.push(
-      neverStored('re-enabled English route', restored.response),
-      check(
-        're-enabling advances the Registry revision',
-        enabledRevision > disabledRevision,
-        `after ${disabledRevision}`,
-        String(enabledRevision),
-      ),
-      check(
-        're-enabled English retains its canonical',
-        restored.response.status === 200 && canonical === urlOf(english),
-        urlOf(english),
-        canonical,
-      ),
-    );
-    yield* context.restart(PATHS);
-    const cold = yield* visit(context, 'E1-01', paths, english, 'first English request after a process restart');
-    artifacts.push(cold.artifact);
-    const afterRestart = show(readPage(cold.response.body).canonical);
-    checks.push(
-      check(
-        'a fresh process serves the same English canonical',
-        cold.response.status === 200 && afterRestart === urlOf(english),
-        urlOf(english),
-        afterRestart,
-      ),
-    );
-    const movedAnswers = yield* Effect.forEach(
-      english.formerPaths,
-      (path) => visit(context, 'E1-01', paths, { ...english, path }, 'reserved alias after restart'),
-      { concurrency: 'unbounded', discard: false },
-    );
-    for (const [index, moved] of movedAnswers.entries()) {
-      const path = english.formerPaths[index] ?? '';
-      artifacts.push(moved.artifact);
-      const [location] = headerValues(moved.response, 'location');
-      checks.push(
-        check(
-          `a fresh process redirects ${path} directly`,
-          moved.response.status === 308 && location === urlOf(english),
-          urlOf(english),
-          location ?? 'missing',
-        ),
-      );
-    }
-    const single = yield* deploymentOfRun(context, 'dep-single');
-    const bare = publishedPage(context, 'dep-single');
-    const original = yield* visit(context, 'E1-01', single, bare, 'the original unprefixed Czech page');
-    const expanded = {
-      ...single.fixture,
-      languages: [...single.fixture.languages, { language: 'sk' as const, preferredHost: bare.host, urlSegment: 'sk' }],
-    };
-    const expandedEntry = { client: single.client, fixture: expanded };
-    const created = yield* changeLanguage(
-      context.acceptance,
-      expandedEntry,
-      provisionedRevision(single.fixture),
-      'CREATE',
-      'sk',
-    ).pipe(Effect.mapError((f) => f.reason));
-    const enabled = yield* changeLanguage(context.acceptance, expandedEntry, created, 'ENABLE', 'sk').pipe(
-      Effect.mapError((f) => f.reason),
-    );
-    const retained = yield* visit(context, 'E1-01', single, bare, 'the unprefixed Czech page after enabling Slovak');
-    const empty = yield* visit(
-      context,
-      'E1-01',
-      single,
-      { ...bare, language: 'sk', path: '/sk/sk-product/verejny-produkt' },
-      'no automatic translation or URL',
-    );
-    artifacts.push(original.artifact, retained.artifact, empty.artifact);
-    const unchanged = [original, retained].every(
-      ({ response }) => response.status === 200 && show(readPage(response.body).canonical) === urlOf(bare),
-    );
-    checks.push(
-      check(
-        'adding a language keeps the unprefixed default canonical',
-        unchanged,
-        urlOf(bare),
-        show(readPage(retained.response.body).canonical),
-      ),
-      check(
-        'a language without a representation has no page or alternate',
-        empty.response.status === 404 &&
-          !readPage(retained.response.body).alternates.some((link) => link.hreflang === 'sk'),
-        '404 without Slovak hreflang',
-        String(empty.response.status),
-      ),
-    );
-    yield* changeLanguage(context.acceptance, expandedEntry, enabled, 'DISABLE', 'sk').pipe(
-      Effect.mapError((f) => f.reason),
-    );
+    const paths = yield* pathsExit;
+    const single = yield* singleExit;
+    artifacts.push(...paths.artifacts, ...single.artifacts);
+    checks.push(...paths.checks, ...single.checks);
     return { artifacts, checks };
   }),
 };
@@ -348,9 +382,17 @@ const hosts: AcceptanceRunner = {
     const checks: Check[] = [];
     const refusals: { readonly body: string; readonly label: string; readonly status: number }[] = [];
     const surfaces: { readonly name: string; readonly text: string }[] = [];
-    for (const deployment of context.deployments) {
-      const own = publishedPage(context, deployment.fixture.id);
-      const served = yield* visit(context, 'E1-03', deployment, own, `${deployment.fixture.id} under its own host`);
+    const controls = yield* Effect.forEach(
+      context.deployments,
+      (deployment) =>
+        Effect.gen(function* ownHost() {
+          const own = publishedPage(context, deployment.fixture.id);
+          const served = yield* visit(context, 'E1-03', deployment, own, `${deployment.fixture.id} under its own host`);
+          return { deployment, own, served };
+        }),
+      { concurrency: 3 },
+    );
+    for (const { deployment, own, served } of controls) {
       artifacts.push(served.artifact);
       surfaces.push({ name: `${deployment.fixture.id} own page`, text: served.response.body });
       checks.push(
@@ -419,9 +461,9 @@ const hosts: AcceptanceRunner = {
 const metadata: AcceptanceRunner = {
   id: 'E1-10',
   run: Effect.fn('E1.E1-10')(function* publicMetadata(context) {
-    const artifacts: Artifact[] = [];
-    const checks: Check[] = [];
-    for (const id of [MULTI, PATHS]) {
+    const observe = Effect.fnUntraced(function* observe(id: string) {
+      const artifacts: Artifact[] = [];
+      const checks: Check[] = [];
       const deployment = yield* deploymentOfRun(context, id);
       const published = deployment.fixture.languages.map(({ language }) => publishedPage(context, id, { language }));
       const urls = published.map(urlOf).toSorted();
@@ -473,8 +515,13 @@ const metadata: AcceptanceRunner = {
           ),
         );
       }
-    }
-    return { artifacts, checks };
+      return { artifacts, checks };
+    });
+    const observations = yield* Effect.forEach([MULTI, PATHS], (id) => observe(id), { concurrency: 2 });
+    return {
+      artifacts: observations.flatMap(({ artifacts }) => artifacts),
+      checks: observations.flatMap(({ checks }) => checks),
+    };
   }),
 };
 

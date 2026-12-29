@@ -31,12 +31,15 @@ done
 
 start_worker() {
   local worker="$1" database="ontos-ci-db-$1" spice="ontos-ci-spicedb-$1"
+  local postgres_pid status=0
+  # Launch both containers together, then require both starts before checking readiness.
   # These allocations are discarded after the job; keep native WAL/fsync/commit
   # semantics, without paying the hosted runner disk latency for disposable pages.
   docker run --pull=never --detach --name "$database" --label ontos-ci-worker \
     --tmpfs /var/lib/postgresql:rw,size=2g \
     --env POSTGRES_USER --env POSTGRES_PASSWORD --env POSTGRES_DB=postgres \
-    --publish "127.0.0.1:$((5540 + worker)):5432" "$postgres_image" >/dev/null
+    --publish "127.0.0.1:$((5540 + worker)):5432" "$postgres_image" >/dev/null &
+  postgres_pid=$!
   docker run --pull=never --detach --name "$spice" --label ontos-ci-worker \
     --env "SPICEDB_GRPC_PRESHARED_KEY=$SPICEDB_PRESHARED_KEY" \
     --publish "127.0.0.1:$((55050 + worker)):50051" \
@@ -46,7 +49,9 @@ start_worker() {
     "$spicedb_image" serve --datastore-engine=memory \
     --datastore-bootstrap-files=/bootstrap/bootstrap.yaml --http-enabled=true \
     --grpc-tls-cert-path=/tls/cert.pem --grpc-tls-key-path=/tls/key.pem \
-    --http-tls-cert-path=/tls/cert.pem --http-tls-key-path=/tls/key.pem >/dev/null
+    --http-tls-cert-path=/tls/cert.pem --http-tls-key-path=/tls/key.pem >/dev/null || status=$?
+  wait "$postgres_pid" || status=$?
+  if ((status != 0)); then return "$status"; fi
 
   for ((attempt = 0; attempt < 60; attempt++)); do
     # initdb's temporary server accepts Unix sockets before shutting down. Only

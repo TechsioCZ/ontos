@@ -9,7 +9,7 @@ import {
   knownTask,
   optionalField,
   requiredField,
-  SHELL_CART_WORLDS,
+  SHELL_CART_TASKS,
   taskDirectory,
 } from './ci/ci-matrices-rules.mts';
 import type {
@@ -380,6 +380,7 @@ const rootWholeTasks = new Set([
   'whole:customer-roundtrip',
   'whole:pricing-routes',
   'whole:retail-search-metrics',
+  'whole:retail-search-metrics-rest',
 ]);
 /** The whole-owner tasks that run one file or project of a package's suite, by that package's directory. */
 const packageWholeTasks = new Map([
@@ -389,7 +390,7 @@ const packageWholeTasks = new Map([
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
   ['whole:shell-agent-entities-replay', shellDirectory],
-  ...SHELL_CART_WORLDS.map((world) => [`whole:shell-${world}`, shellDirectory] as const),
+  ...SHELL_CART_TASKS.map((task) => [`whole:${task}`, shellDirectory] as const),
   ['whole:shell-hosted-native', shellDirectory],
   ['whole:reviewed-people-apply', shellDirectory],
   ['whole:storefront-acceptance', shellDirectory],
