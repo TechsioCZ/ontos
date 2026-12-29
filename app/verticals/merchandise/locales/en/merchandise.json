@@ -603,6 +603,9 @@
           "all": "All statuses",
           "search": "Price list name or code",
           "back": "Back to price lists",
+          "backToDetail": "Back to price list",
+          "linksDenied": "You do not have access to product details.",
+          "linksUnavailable": "Product links could not be loaded. Refresh the price lists.",
           "noEntries": "This price list has no current prices.",
           "productMissing": "Item unavailable in the catalogue",
           "noResults": "No price lists match your filters."
@@ -851,6 +854,7 @@
       "archiveReason": "Reason for archiving",
       "publicationAvailability": "Publication and availability",
       "productSlug": "Product storefront address (slug)",
+      "catalogTranslationHint": "Enter the English and Slovak names and addresses if available. If a translation is missing, the storefront shows the Czech name. Leave an address blank to generate it from the name.",
       "nameEnglish": "Name (English)",
       "slugEnglish": "Storefront address (English)",
       "nameSlovak": "Name (Slovak)",

@@ -16,6 +16,7 @@ import {
   eshopCommandsOf,
   eshopDraftOf,
   eshopPartlyConfirmed,
+  editableSlugsOf,
   slugInvalidOf,
   unsavedSlugOf,
 } from './product-eshop-draft.ts';
@@ -32,11 +33,12 @@ import { productVersionOf } from './products-api.ts';
 export interface EshopPanelProps extends PanelProps {
   /** Turns a chosen file into the upload; the browser's image preparation by default. */
   readonly prepare?: GalleryDraftOptions['prepare'];
+  readonly showTranslations: boolean;
   /** Stores an uploaded picture; the merchandise Action by default. */
   readonly stage?: StageImage | undefined;
 }
 
-const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelProps) => {
+const useEshopPanel = ({ onCommitted, onReload, product, revision, showTranslations }: EshopPanelProps) => {
   const k = useProductLabel();
   const form = Option.getOrElse(useAtomValue(eshopDraft), () => eshopDraftOf(product));
   const reason = useAtomValue(archiveReason);
@@ -44,7 +46,7 @@ const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelP
   // The slug the server refused because another product uses it; editing the field clears the message.
   const [takenSlug, setTakenSlug] = useState<string | null>(null);
   const save = useProductTabSave<EshopDraft>({
-    commandOf: (value, confirmed) => eshopCommandsOf(product.id, value, confirmed),
+    commandOf: (value, confirmed) => eshopCommandsOf(product.id, value, confirmed, showTranslations),
     // The business refusals of this save, named after the command the server refused: a slug another product already
     // uses (the settings), or a picture no longer available (the gallery). Settings that went through before a refused
     // gallery stay saved (`partlyConfirmed`), so their slug is never reported as taken.
@@ -54,7 +56,7 @@ const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelP
           Match.value(command).pipe(
             Match.tag('ChangeProductImages', () => Option.some(k('gallery.saveRejected'))),
             Match.tag('UpdateProduct', () => {
-              const typed = unsavedSlugOf(product, value);
+              const typed = unsavedSlugOf(product, value, showTranslations);
               if (typed === undefined) {
                 return Option.none<string>();
               }
@@ -67,7 +69,7 @@ const useEshopPanel = ({ onCommitted, onReload, product, revision }: EshopPanelP
         Option.getOrUndefined,
       ),
     isValid: (value) =>
-      [value.slug, value.slugEn, value.slugSk].every(
+      editableSlugsOf(value, showTranslations).every(
         (slug) => !slugInvalidOf(slug) && !(takenSlug !== null && takenSlug === slug.trim()),
       ),
     keepAs: `eshop:${product.id}`,
@@ -145,6 +147,7 @@ const EshopPanelContent = (props: EshopPanelProps) => {
       )}
       <PublicationSection
         canWrite={canWrite}
+        showTranslations={props.showTranslations}
         slug={form.slug}
         slugEn={form.slugEn}
         slugSk={form.slugSk}

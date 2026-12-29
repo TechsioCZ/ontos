@@ -1,3 +1,4 @@
+import type { ProductPageItem } from '@app/catalog/api/product-page';
 import { ProductPageRequestSchema } from '@app/catalog/api/product-page';
 import { executeProductPage } from '@app/catalog/api/product-page-client';
 import { executePriceGroupSourceAssociations } from '@app/price-group-catalog/api/client';
@@ -15,7 +16,8 @@ import { definePageData } from '@app/shared-contracts/page-data';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { releaseGone } from '@app/shared-contracts';
 import { Array as Arr, Effect, Match, Option, Predicate, Schema } from 'effect';
-import type { ProductRecord } from '../../../../../shared/apis/records.ts';
+import type { PriceListItemEncoded, PriceListTarget, ProductRecord } from '../../../../../shared/apis/records.ts';
+import { executeRecords } from '../../../../api/records-consumer.ts';
 import { isSymmyImported } from './symmy-product.ts';
 import { newUuid } from './browser-crypto.ts';
 import type { readProductRecord } from './product-reads.ts';
@@ -226,6 +228,45 @@ export const readPriceLists = Effect.fn('Merchandise.readPriceLists')(function* 
 });
 export type PriceDirectory = Effect.Success<ReturnType<typeof readPriceLists>>;
 
+/** Catalog identities are not staff route IDs. Only the current company's records read can supply those. */
+const readTargets = Effect.fn('Merchandise.priceListTargets')(function* read(
+  tenantId: string,
+  items: readonly PriceListItemEncoded[],
+) {
+  const targets = new Map<string, PriceListTarget>();
+  if (items.length === 0) {
+    return targets;
+  }
+  const { actorPrincipalRef, priceListTargets } = yield* executeRecords(
+    { view: { limit: 0, ordersLimit: 0, priceListItems: items } },
+    yield* newUuid,
+  ).pipe(Effect.mapError(priceListFailure));
+  if (actorPrincipalRef.tenantId !== tenantId || priceListTargets === undefined) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const requested = new Set(items.map((item) => item.catalogVariantId));
+  for (const target of priceListTargets) {
+    if (!requested.delete(target.catalogVariantId)) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    targets.set(target.catalogVariantId, target);
+  }
+  return targets;
+});
+
+const entryPresentation = (
+  item: ProductPageItem | undefined,
+  variant: ProductPageItem['variants'][number] | undefined,
+) => {
+  const title = item?.localized.kind === 'PRESENT' ? item.localized.name : item?.name;
+  const name = variant?.localized.kind === 'PRESENT' ? variant.localized.name : title;
+  const skus =
+    variant === undefined || variant.lifecycle === 'RETIRED'
+      ? []
+      : [...new Set([variant.displaySku, variant.sku].filter((sku) => sku !== undefined))];
+  return { name: variant === undefined ? undefined : name, sku: variant?.displaySku ?? variant?.sku, skus };
+};
+
 const resolveEntries = Effect.fn('Merchandise.resolvePriceListEntries')(function* resolve(
   list: PriceList,
   entries: StaffPriceListResult['entries'],
@@ -233,7 +274,7 @@ const resolveEntries = Effect.fn('Merchandise.resolvePriceListEntries')(function
 ) {
   const productIds = [...new Set(entries.map(({ catalogSelection }) => catalogSelection.productRef.resourceId))];
   if (productIds.length === 0) {
-    return { list, rows: [] };
+    return { links: readTargets(list.priceGroupRef.tenantId, []), list, rows: [] };
   }
   const request = Schema.decodeUnknownOption(ProductPageRequestSchema)({
     lifecycles: ['ACTIVE', 'DRAFT'],
@@ -247,8 +288,12 @@ const resolveEntries = Effect.fn('Merchandise.resolvePriceListEntries')(function
   }
   const catalog = yield* executeProductPage(request.value, yield* newUuid).pipe(Effect.mapError(priceListFailure));
   const products = new Map(catalog.items.map((item) => [item.productRef.resourceId, item]));
+  if (products.size !== catalog.items.length) {
+    return yield* Effect.fail('unavailable' as const);
+  }
   const seen = new Set<string>();
   const rows = [];
+  const items: PriceListItemEncoded[] = [];
   for (const { amount, catalogSelection, effectiveFrom } of entries) {
     const variantId = catalogSelection.variantRef.resourceId;
     const item = products.get(catalogSelection.productRef.resourceId);
@@ -257,18 +302,17 @@ const resolveEntries = Effect.fn('Merchandise.resolvePriceListEntries')(function
     }
     seen.add(variantId);
     const variants = item?.variants.filter(({ variantRef }) => variantRef.resourceId === variantId);
-    const variant = variants?.length === 1 ? variants[0] : undefined;
-    const title = item?.localized.kind === 'PRESENT' ? item.localized.name : item?.name;
-    const name = variant?.localized.kind === 'PRESENT' ? variant.localized.name : title;
-    rows.push({
-      amount,
-      effectiveFrom,
-      id: variantId,
-      name: variant === undefined ? undefined : name,
-      sku: variant?.displaySku ?? variant?.sku,
-    });
+    if (variants?.some(({ variantRef }) => variantRef.tenantId !== list.priceGroupRef.tenantId) === true) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    const { name, sku, skus } = entryPresentation(item, variants?.length === 1 ? variants[0] : undefined);
+    if (skus.length > 0) {
+      items.push({ catalogProductId: catalogSelection.productRef.resourceId, catalogVariantId: variantId, skus });
+    }
+    rows.push({ amount, effectiveFrom, id: variantId, name, sku });
   }
-  return { list, rows };
+  // Keep the lookup lazy: prices render even if the staff product read is slow or denied.
+  return { links: readTargets(list.priceGroupRef.tenantId, items), list, rows };
 });
 
 /** Only the distinct Products on this page go to Catalog. Match both references; never substitute a sibling. */
@@ -289,14 +333,18 @@ export const readPriceListDetail = Effect.fn('Merchandise.priceListDetail')(func
     entries.length !== Math.max(0, Math.min(page.limit, list.variants - page.offset)) ||
     entries.some(
       ({ catalogSelection, effectiveFrom }) =>
-        catalogSelection.productRef.tenantId !== group.priceGroupRef.tenantId || effectiveFrom > at,
+        catalogSelection.productRef.tenantId !== group.priceGroupRef.tenantId ||
+        catalogSelection.variantRef.tenantId !== group.priceGroupRef.tenantId ||
+        effectiveFrom > at,
     )
   ) {
     return yield* Effect.fail('unavailable' as const);
   }
   return yield* resolveEntries(list, entries, locale);
 });
-export type PriceEntry = Effect.Success<ReturnType<typeof readPriceListDetail>>['rows'][number];
+export type PriceEntry = Effect.Success<ReturnType<typeof readPriceListDetail>>['rows'][number] & {
+  readonly target: PriceListTarget | undefined;
+};
 
 /** A grouped shop product can hold variants of different Catalog parents. Never price a sibling or scan the catalog. */
 const readSelection = Effect.fn('Merchandise.priceListSelection')(function* select(variantId: string) {

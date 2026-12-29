@@ -174,6 +174,7 @@ const PriceListDetail = ({
     [directory, id, language, page, sort],
   );
   const answer = usePriceRead(request);
+  const links = usePriceRead(answer?.status === 'ready' ? answer.value.links : Effect.undefined);
   // A bookmark may outlive some of the prices on its last page. Do not label the remaining list empty.
   const validIndex =
     answer?.status === 'ready' ? boundedPage(page, answer.value.list.variants).pageIndex : page.pageIndex;
@@ -187,6 +188,7 @@ const PriceListDetail = ({
     return <ReadState reason={answer?.status === 'error' ? answer.reason : undefined} />;
   }
   const { list, rows } = answer.value;
+  const targets = links?.status === 'ready' ? links.value : undefined;
   const date = dateLabel(language);
   return (
     <>
@@ -210,7 +212,19 @@ const PriceListDetail = ({
           value={sort}
         />
       </div>
-      <PriceEntries count={list.variants} currency={directory.scope.currencyCode} page={page} rows={rows} url={url} />
+      {links?.status === 'error' && (
+        <StatusText showIcon status="error">
+          {k(links.reason === 'denied' ? 'priceLists.linksDenied' : 'priceLists.linksUnavailable')}
+        </StatusText>
+      )}
+      <PriceEntries
+        count={list.variants}
+        currency={directory.scope.currencyCode}
+        listId={list.id}
+        page={page}
+        rows={rows.map((entry) => ({ ...entry, target: targets?.get(entry.id) }))}
+        url={url}
+      />
     </>
   );
 };

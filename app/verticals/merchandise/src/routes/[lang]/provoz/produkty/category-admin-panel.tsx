@@ -261,6 +261,7 @@ interface CategoryEditorProps {
   readonly parentName: string | undefined;
   readonly selected: CategoryNode;
   readonly setDraft: Dispatch<SetStateAction<CategoryDraft>>;
+  readonly showTranslations: boolean;
   readonly siblings: readonly CategoryNode[];
 }
 
@@ -271,6 +272,7 @@ const CategoryEditor = ({
   parentName,
   selected,
   setDraft,
+  showTranslations,
   siblings,
 }: CategoryEditorProps) => {
   const { language, t } = useModernI18n();
@@ -324,31 +326,37 @@ const CategoryEditor = ({
         name="slug"
         {...fieldVerdict(slugError !== undefined, SLUG_RULE)}
       />
-      <p className="text-fg-secondary text-sm">
-        Název a adresa v angličtině a slovenštině, pokud je ERP nebo vy znáte. Bez názvu e-shop v daném jazyce ukáže
-        český název. Prázdnou adresu odvodíme z názvu.
-      </p>
-      <categoryForm.nameEn
-        id="category-name-en"
-        label={t('merchandise.ui.nameEnglish')}
-        maxLength={200}
-        name="nameEn"
-      />
-      <categoryForm.slugEn
-        id="category-slug-en"
-        label={t('merchandise.ui.slugEnglish')}
-        maxLength={120}
-        name="slugEn"
-        {...fieldVerdict(errors.slugEn !== undefined, SLUG_RULE)}
-      />
-      <categoryForm.nameSk id="category-name-sk" label={t('merchandise.ui.nameSlovak')} maxLength={200} name="nameSk" />
-      <categoryForm.slugSk
-        id="category-slug-sk"
-        label={t('merchandise.ui.slugSlovak')}
-        maxLength={120}
-        name="slugSk"
-        {...fieldVerdict(errors.slugSk !== undefined, SLUG_RULE)}
-      />
+      {showTranslations && (
+        <>
+          <p className="text-fg-secondary text-sm">{t('merchandise.ui.catalogTranslationHint')}</p>
+          <categoryForm.nameEn
+            id="category-name-en"
+            label={t('merchandise.ui.nameEnglish')}
+            maxLength={200}
+            name="nameEn"
+          />
+          <categoryForm.slugEn
+            id="category-slug-en"
+            label={t('merchandise.ui.slugEnglish')}
+            maxLength={120}
+            name="slugEn"
+            {...fieldVerdict(errors.slugEn !== undefined, SLUG_RULE)}
+          />
+          <categoryForm.nameSk
+            id="category-name-sk"
+            label={t('merchandise.ui.nameSlovak')}
+            maxLength={200}
+            name="nameSk"
+          />
+          <categoryForm.slugSk
+            id="category-slug-sk"
+            label={t('merchandise.ui.slugSlovak')}
+            maxLength={120}
+            name="slugSk"
+            {...fieldVerdict(errors.slugSk !== undefined, SLUG_RULE)}
+          />
+        </>
+      )}
       <CategorySearchCombobox
         allLabel="Kořen (hlavní kategorie)"
         errorMessage="Kategorie se nepodařilo načíst."
@@ -695,6 +703,7 @@ interface CategoryEditPanelProps {
   readonly onSaved: (next: CategoryNode, revision: number) => void;
   readonly parentName: string | undefined;
   readonly revision: number;
+  readonly showTranslations: boolean;
   readonly siblings: readonly CategoryNode[];
 }
 
@@ -710,6 +719,7 @@ export const CategoryEditPanel = ({
   onSaved,
   parentName,
   revision,
+  showTranslations,
   siblings,
 }: CategoryEditPanelProps) => {
   const { language, t } = useModernI18n();
@@ -773,6 +783,7 @@ export const CategoryEditPanel = ({
             parentName={parentName}
             selected={category}
             setDraft={record.setDraft}
+            showTranslations={showTranslations}
             siblings={siblings}
           />
         </FormRoot>

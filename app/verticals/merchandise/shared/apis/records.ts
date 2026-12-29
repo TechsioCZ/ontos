@@ -12,6 +12,8 @@ import { MerchandiseAiSliceSchema } from '../domain/merchandise-ai.ts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import {
   CatalogCategoryIdSchema,
+  CatalogProductIdReferenceSchema,
+  CatalogVariantIdReferenceSchema,
   ClientRequestIdSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
@@ -27,6 +29,7 @@ import {
   ProductSchema,
   StockMovementIdSchema,
   StockMovementSchema,
+  VariantIdSchema,
   FeedAccessSchema,
   WarehouseDisplayReadSchema,
   StorefrontCatalogSettingsSchema,
@@ -66,6 +69,35 @@ export type {
 export type StorefrontOrderStatusLookup = typeof StorefrontOrderStatusLookupSchema.Type;
 
 const ProductIdListSchema = Schema.Array(ProductIdSchema).check(Schema.isMaxLength(250));
+const priceListVariantId = CatalogVariantIdReferenceSchema.check(Schema.isUUID());
+export const PriceListItemsSchema = Schema.Array(
+  Schema.Struct({
+    catalogProductId: CatalogProductIdReferenceSchema.check(Schema.isUUID()),
+    catalogVariantId: priceListVariantId,
+    /** Display and current SKU can differ. These narrow the lookup, never establish identity. */
+    skus: Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(240))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(2),
+    ),
+  }),
+).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(50),
+  Schema.makeFilter(
+    (items) =>
+      new Set(items.map((item) => item.catalogVariantId)).size === items.length || 'Each variant must occur once',
+  ),
+);
+export type PriceListItemEncoded = (typeof PriceListItemsSchema.Encoded)[number];
+
+/** A simple product has no Merchandise variant, even though Pricing always addresses a Catalog variant. */
+export const PriceListTargetSchema = Schema.Struct({
+  catalogVariantId: priceListVariantId,
+  productId: ProductIdSchema.check(Schema.makeFilter((id) => (id !== '.' && id !== '..') || 'Invalid product path')),
+  variantId: Schema.optionalKey(VariantIdSchema),
+});
+export type PriceListTarget = typeof PriceListTargetSchema.Type;
+
 const OrderIdListSchema = Schema.Array(OrderIdSchema).check(Schema.isMaxLength(250));
 /** Ids carrying the tag the staff list filters by (read from tagging); bounded by the size of a tag. */
 const TaggedProductIdListSchema = Schema.Array(ProductIdSchema).check(Schema.isMaxLength(5000));
@@ -258,6 +290,8 @@ export const RecordsViewSchema = Schema.Struct({
   /** Only orders with these ids: the orders carrying the tag selected in the staff list. */
   ordersLimit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 0 }))),
   ordersOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Staff only: resolve a single price-list page to saved identities instead of reading product records. */
+  priceListItems: Schema.optionalKey(PriceListItemsSchema),
   productId: Schema.optionalKey(ProductIdSchema),
   /** With `productId`: only movements recorded before this one of the product (the next older page). */
   movementsBefore: Schema.optionalKey(StockMovementIdSchema),
@@ -334,7 +368,18 @@ export type MerchandiseState = typeof MerchandiseStateSchema.Type;
 export const RecordsRequestSchema = Schema.Struct({
   agentHistory: Schema.optionalKey(AgentHistoryRequestSchema),
   view: Schema.optionalKey(RecordsViewSchema),
-});
+}).check(
+  Schema.makeFilter(({ agentHistory, view }) =>
+    view?.priceListItems === undefined ||
+    (agentHistory === undefined &&
+      view.storefront !== true &&
+      view.limit === 0 &&
+      view.ordersLimit === 0 &&
+      view.totals?.length === 0)
+      ? undefined
+      : 'Price list targets require a staff identity-only read',
+  ),
+);
 export type RecordsRequest = typeof RecordsRequestSchema.Type;
 export type RecordsRequestEncoded = typeof RecordsRequestSchema.Encoded;
 
@@ -372,6 +417,8 @@ export const RecordsResponseSchema = Schema.Struct({
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),
   paymentOrder: StorefrontPaymentOrderSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
+  /** Staff catalog editors: show additional names and slugs independently of the staff UI language. */
+  showCatalogTranslations: Schema.optionalKey(Schema.Boolean),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
@@ -395,6 +442,7 @@ export const RecordsResponseSchema = Schema.Struct({
   /** Staff reads with `productId`: the product has movements older than the returned ones. */
   hasOlderMovements: Schema.optionalKey(Schema.Boolean),
   orders: Schema.Array(StaffOrderSchema),
+  priceListTargets: Schema.optionalKey(Schema.Array(PriceListTargetSchema).check(Schema.isMaxLength(50))),
   products: Schema.Array(ProductRecordSchema),
   /** Product reads (staff or storefront): the offset of the next page of products, when products remain after it. */
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

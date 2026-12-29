@@ -188,6 +188,7 @@ import {
   companyProductTotals,
   hasCategoryTree,
   orderPage,
+  priceListTargets,
   productCategoryCounts,
   ordersByClientRequest,
   productMovements,
@@ -6321,7 +6322,7 @@ export const merchandiseRecordsPreparation = Effect.fn('Merchandise.recordsPrepa
   const { view } = request;
   const cartWithoutCatalog =
     view?.storefront === true && view.storefrontCustomerCarts !== undefined && view.storefrontCatalog === undefined;
-  if (request.agentHistory !== undefined || cartWithoutCatalog) {
+  if (request.agentHistory !== undefined || cartWithoutCatalog || view?.priceListItems !== undefined) {
     return { grants } satisfies RecordsPrepared;
   }
   return { grants, tax: yield* prepareReadTaxRates(scope) } satisfies RecordsPrepared;
@@ -6400,8 +6401,9 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
 const withStaffPageFields = (
   response: RecordsResponse,
   page: { readonly nextOffset?: number | undefined; readonly truncatedByBudget: boolean },
+  showCatalogTranslations: boolean,
 ): RecordsResponse => {
-  const fields = { productsTruncatedByBudget: page.truncatedByBudget };
+  const fields = { productsTruncatedByBudget: page.truncatedByBudget, showCatalogTranslations };
   return page.nextOffset === undefined
     ? { ...response, ...fields }
     : { ...response, ...fields, productsNextOffset: page.nextOffset };
@@ -7229,6 +7231,38 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         };
       },
     );
+    const historyResponse = (head: CatalogHead, canRead: boolean, canWrite: boolean): RecordsResponse => {
+      const history = {
+        actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+        canWrite,
+        indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: 0, stockValueMinor: 0 },
+        movements: [],
+        orders: [],
+        products: [],
+        revision: head.revision,
+      } satisfies RecordsResponse;
+      return canRead && head.aiChanges !== undefined ? { ...history, aiChanges: head.aiChanges } : history;
+    };
+    /** Keep the catalog bootstrap guard, but never synchronize prices or hydrate records for links. */
+    const readPriceListTargets = Effect.fn('Merchandise.readPriceListTargets')(function* readPriceListTargets(
+      items: NonNullable<RecordsView['priceListItems']>,
+      canWrite: boolean,
+    ) {
+      const [head, targets] = yield* Effect.all(
+        [loadHead(transaction, store, { aiChanges: false }), priceListTargets(transaction, store, items)],
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(unavailable));
+      const response: RecordsResponse = {
+        actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+        canWrite,
+        movements: [],
+        orders: [],
+        priceListTargets: targets,
+        products: [],
+        revision: head?.revision ?? EMPTY_CATALOG_HEAD.revision,
+      };
+      return response;
+    });
     /**
      * The records read's transaction step: database queries only; rights come from {@link merchandiseRecordsGrants}
      * and the company's rates from Tax ({@link prepareReadTaxRates}), both prepared before it.
@@ -7247,26 +7281,18 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       // A read-only or approval-only MCP connection cannot change the catalog directly.
       const canWrite = grants.writeAll;
       const canRead = staff && grants.readAll;
+      if (staff && view.priceListItems !== undefined) {
+        return yield* readPriceListTargets(view.priceListItems, canWrite);
+      }
       const headOptions: HeadReadOptions =
         request.agentHistory === undefined
           ? { aiChanges: canRead }
           : { aiChanges: canRead, history: request.agentHistory };
       const { head, synced } = yield* readHead(headOptions, tax);
       if (request.agentHistory !== undefined) {
-        const history = {
-          actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
-          canWrite,
-          indicators: { lowStockCount: 0, openOrderValueMinor: 0, orderCount: 0, productCount: 0, stockValueMinor: 0 },
-          movements: [],
-          orders: [],
-          products: [],
-          revision: head.revision,
-        } satisfies RecordsResponse;
-        const response: RecordsResponse =
-          canRead && head.aiChanges !== undefined ? { ...history, aiChanges: head.aiChanges } : history;
-        return response;
+        return historyResponse(head, canRead, canWrite);
       }
-      const [staffPage, shop] = yield* Effect.all(
+      const [staffPage, { shop, showCatalogTranslations }] = yield* Effect.all(
         [
           staffProducts(transaction, store, view, storefront).pipe(Effect.mapError(unavailable)),
           productStorefrontOf(legalEntityId, {
@@ -7314,7 +7340,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         revision: head.revision,
       } satisfies RecordsResponse;
       // Staff only: the storefront answer never says the detail variant budget cut its page short.
-      const listedResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const listedResponse = staff
+        ? withStaffPageFields(recordsResponse, page, showCatalogTranslations)
+        : recordsResponse;
       const pagedResponse =
         page.total === undefined ? listedResponse : { ...listedResponse, totalProducts: page.total };
       const withSettings =

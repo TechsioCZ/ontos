@@ -19,14 +19,19 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
-import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import { RecordsApi, RecordsForbiddenProblemSchema, RecordsRequestSchema } from '../../shared/apis/records.ts';
+import type { PriceListTargetSchema } from '../../shared/apis/records.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 import { RecordsPage, preloadPage } from '../../src/routes/[lang]/provoz/produkty/page.tsx';
 import { PriceLists } from '../../src/routes/[lang]/provoz/produkty/price-lists.tsx';
 import { priceListVariants } from '../../src/routes/[lang]/provoz/produkty/price-list-reads.ts';
+import ProductDetailRoute, {
+  ProductDetailPageRouteParams,
+} from '../../src/routes/[lang]/provoz/produkty/[id]/page.tsx';
+import { productDetailData } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 
 const bases = {
   catalog: '/catalog-api',
@@ -49,7 +54,7 @@ const tenantId = id(1);
 const instant = '2026-10-15T10:00:00.000Z';
 const productInput = {
   active: true,
-  catalogProductId: id(2),
+  catalogProductId: id(9),
   catalogVariantId: id(3),
   category: 'Šrouby',
   createdAt: instant,
@@ -86,6 +91,42 @@ const unitRef = {
   tenantId,
 } as const;
 const item = { catalogSelection: { productRef, variantRef }, unitBasis: { quantity: '1', unitRef } } as const;
+const groupedVariant = {
+  active: true,
+  attributes: '',
+  catalogVariantId: id(7),
+  id: '0002 + green',
+  name: 'Šroub',
+  priceMinor: 0,
+  sku: '0011',
+};
+const siblings = [{ ...groupedVariant, catalogVariantId: id(8), id: '0001', sku: '0010' }, groupedVariant];
+const withoutBase = {
+  attributes: '',
+  catalogVariantId: id(3),
+  id: 'unpriced',
+  name: 'M8',
+  sku: 'SKU-M8',
+  unit: 'ks',
+} as const;
+const groupedProduct = {
+  ...productInput,
+  catalogProductId: id(2),
+  catalogVariantId: id(8),
+  id: 'group-01',
+  variantRecords: siblings.map(({ active, attributes, id: variantId, name, priceMinor, sku }) => ({
+    active,
+    attributes,
+    availability: 'IN_STOCK',
+    id: variantId,
+    name,
+    priceHistory: [],
+    priceMinor,
+    sku,
+    stockOnHand: 1,
+  })),
+  variants: [...siblings, withoutBase],
+};
 const scope = { channelId: 'B2C', currencyCode: 'CZK', marketId: 'cz', unitId: unitRef.resourceId, unitQuantity: '1' };
 const route = { issuer: 'symmy-akros', namespace: 'akros-erp', routeId: '9e355544-4242-4704-a9d3-0ef0832fc328' };
 const groupRef = (n: number) =>
@@ -126,12 +167,12 @@ const association = (n: number) =>
     priceGroupRef: groupRef(n),
     sourceCorrelation: { ...route, mappingVersion: 'v1', recordKey: `00${n}` },
   }) as const;
-const forbidden = PriceGroupSourceAssociationsForbiddenProblemSchema.make({
+const forbidden = {
   detail: 'Denied',
   status: 403,
   title: 'Forbidden',
   type: 'urn:test:forbidden',
-});
+} as const;
 const localized = { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs' };
 const found = (amount: string, group?: number): CatalogPagePrice => ({
   ...item,
@@ -192,11 +233,20 @@ const owners = (count = 6) => {
   const associations = Schema.decodeSync(PriceGroupSourceAssociationsResponseSchema.fields.associations)(
     Array.from({ length: count }, (_, index) => association(10 + index)),
   );
+  const targets: (typeof PriceListTargetSchema.Encoded)[] = [
+    { catalogVariantId: variantRef.resourceId, productId: product.id },
+  ];
   const state = {
     configuration: 'akros',
     denied: false,
     foreign: false,
+    foreignVariant: false,
+    grouped: false,
+    linksDenied: false,
+    linksReady: Effect.void,
     multipleScopes: false,
+    targets,
+    targetsTenant: tenantId,
     wrongVariant: false,
   };
   const listRequests: (typeof PriceGroupSourceAssociationsRequestSchema.Type)[] = [];
@@ -209,12 +259,20 @@ const owners = (count = 6) => {
       Effect.gen(function* products() {
         const { view } = yield* HttpServerRequest.schemaBodyJson(RecordsRequestSchema).pipe(Effect.orDie);
         views.push(view);
+        if (view?.priceListItems !== undefined && state.linksDenied) {
+          return HttpServerResponse.jsonUnsafe(RecordsForbiddenProblemSchema.make(forbidden), { status: 403 });
+        }
+        const lookup = view?.priceListItems !== undefined;
+        if (lookup) {
+          yield* state.linksReady;
+        }
         return HttpServerResponse.jsonUnsafe({
-          actorPrincipalRef: { principalId: id(27), tenantId },
+          actorPrincipalRef: { principalId: id(27), tenantId: lookup ? state.targetsTenant : tenantId },
           canWrite: false,
           movements: [],
           orders: [],
-          products: [productInput],
+          priceListTargets: lookup ? state.targets : undefined,
+          products: lookup ? [] : [state.grouped ? groupedProduct : productInput],
           revision: 1,
         });
       }),
@@ -229,7 +287,9 @@ const owners = (count = 6) => {
         );
         listRequests.push(payload);
         if (state.denied) {
-          return HttpServerResponse.jsonUnsafe(forbidden, { status: 403 });
+          return HttpServerResponse.jsonUnsafe(PriceGroupSourceAssociationsForbiddenProblemSchema.make(forbidden), {
+            status: 403,
+          });
         }
         const { limit, offset } = payload;
         return HttpServerResponse.jsonUnsafe({
@@ -255,7 +315,7 @@ const owners = (count = 6) => {
         const variant = {
           ...variantRef,
           resourceId: state.wrongVariant ? id(33) : variantRef.resourceId,
-          tenantId: tenant,
+          tenantId: state.foreignVariant ? id(42) : tenant,
         };
         return HttpServerResponse.jsonUnsafe({
           count: 1,
@@ -268,7 +328,21 @@ const owners = (count = 6) => {
               name: product.name,
               productRef: { ...productRef, tenantId: tenant },
               revision: 1,
-              variants: [{ lifecycle: 'ACTIVE', localized, options: [], sku: product.sku, variantRef: variant }],
+              variants: [
+                { lifecycle: 'ACTIVE', localized, options: [], sku: product.sku, variantRef: variant },
+                ...(state.grouped
+                  ? [
+                      {
+                        displaySku: groupedVariant.sku,
+                        lifecycle: 'ACTIVE',
+                        localized,
+                        options: [],
+                        sku: 'CAT-0011',
+                        variantRef: { ...variant, resourceId: groupedVariant.catalogVariantId },
+                      },
+                    ]
+                  : []),
+              ],
             },
           ],
         });
@@ -282,12 +356,19 @@ const owners = (count = 6) => {
           const { groups, page } = request.priceLists;
           const counts = groups.map((priceGroupRef) => {
             const active = [id(10), id(11), id(110)].includes(priceGroupRef.resourceId);
-            return { priceGroupRef, products: active ? 1 : 0, variants: active ? 1 : 0 };
+            const variants = state.grouped ? 27 : 1;
+            return { priceGroupRef, products: active ? 1 : 0, variants: active ? variants : 0 };
           });
+          const visible = state.grouped
+            ? [
+                item.catalogSelection,
+                { productRef, variantRef: { ...variantRef, resourceId: groupedVariant.catalogVariantId } },
+              ]
+            : [item.catalogSelection];
           const entries =
-            page === undefined || counts[0]?.products === 0 || page.offset !== 0
+            page === undefined || counts[0]?.products === 0 || page.offset !== (state.grouped ? 25 : 0)
               ? []
-              : [{ amount: '0', catalogSelection: item.catalogSelection, effectiveFrom: instant }];
+              : visible.map((catalogSelection) => ({ amount: '0', catalogSelection, effectiveFrom: instant }));
           return HttpServerResponse.jsonUnsafe({
             _tag: 'CATALOG_PAGE_PRICED',
             effectiveAt: instant,
@@ -439,7 +520,21 @@ it.live(
       yield* loaded('SKU-M6');
       expect(tableRows()).toEqual([expect.stringContaining('SKU-M6Šroub0,00 Kč')]);
       expect(text()).toContain('Produkty: 1 · SKU: 1');
-      expect(views).toHaveLength(0);
+      expect(views).toEqual([
+        {
+          limit: 0,
+          ordersLimit: 0,
+          priceListItems: [
+            { catalogProductId: productRef.resourceId, catalogVariantId: variantRef.resourceId, skus: [product.sku] },
+          ],
+          totals: [],
+        },
+      ]);
+      const link = document.querySelector<HTMLAnchorElement>('tbody a');
+      expect(link?.textContent).toBe(product.name);
+      expect(document.querySelectorAll('tbody a')).toHaveLength(1);
+      expect(link?.getAttribute('href')).toContain('/cs/katalog/produkty/product-1?');
+      expect(new URLSearchParams(link?.search).has('variantId')).toBe(false);
       expect(selections.map((request) => request.productIds)).toEqual([[productRef.resourceId]]);
       expect(priceRequests.at(-1)?.priceLists).toMatchObject({
         groups: [groupRef(11)],
@@ -453,6 +548,183 @@ it.live(
     });
   },
 );
+
+it.live(
+  'opens the exact local variant on a copied English link and restores both price-list pages and selections',
+  () => {
+    const { network, selections, state, views } = owners();
+    state.grouped = true;
+    state.targets.unshift({
+      catalogVariantId: groupedVariant.catalogVariantId,
+      productId: groupedProduct.id,
+      variantId: groupedVariant.id,
+    });
+    return Effect.gen(function* navigate() {
+      yield* Layer.build(network);
+      yield* pinTestDocument;
+      const listPath = `/en/cenotvorba/ceniky/${id(11)}`;
+      const filters =
+        'q=0011+%26+M6&guide=1&productId=product-1&variantId=0001&state=current&sort=name&page=3&size=100&itemsPage=2&itemsSize=25&itemsSort=highest';
+      const { router } = yield* mountInRoute(<PriceLists id={id(11)} />, {
+        language: 'en',
+        url: `${listPath}?${filters}&returnUrl=https://invalid.example&create=1`,
+      });
+      yield* loaded('SKU-M6');
+      expect(selections).toEqual([
+        { lifecycles: ['ACTIVE', 'DRAFT'], limit: 1, locale: 'en', offset: 0, productIds: [productRef.resourceId] },
+      ]);
+      expect(views).toHaveLength(1);
+      expect(views[0]?.priceListItems).toEqual([
+        { catalogProductId: productRef.resourceId, catalogVariantId: variantRef.resourceId, skus: [product.sku] },
+        {
+          catalogProductId: productRef.resourceId,
+          catalogVariantId: groupedVariant.catalogVariantId,
+          skus: ['0011', 'CAT-0011'],
+        },
+      ]);
+      const links = [...document.querySelectorAll<HTMLAnchorElement>('tbody a')];
+      expect(links.map((link) => link.textContent)).toEqual([product.name, groupedVariant.name]);
+      const link = Option.getOrThrow(Option.fromNullishOr(links[1]));
+      const href = Option.getOrThrow(Option.fromNullishOr(link.getAttribute('href')));
+      const path = `/en/katalog/produkty/${groupedProduct.id}`;
+      expect(link.pathname).toBe(path);
+      expect(new URLSearchParams(link.search).get('variantId')).toBe(groupedVariant.id);
+      expect(href).not.toContain('invalid.example');
+      expect(href).not.toContain('create');
+      yield* acted(() => link.click());
+      yield* waitUntil(() => router.state.location.pathname === path);
+      expect(new URLSearchParams(router.state.location.searchStr).get('variantId')).toBe(groupedVariant.id);
+      yield* acted(() => {
+        router.history.back();
+      });
+      yield* waitUntil(() => router.state.location.pathname === listPath);
+      expect(new URLSearchParams(router.state.location.searchStr).get('itemsPage')).toBe('2');
+      yield* Effect.sync(unmountAll);
+
+      // A new tab has no router history or in-memory selection.
+      productDetailData.invalidate();
+      const context = { legalEntityId: id(17), principalId: id(27), tenantId };
+      const routeParams = yield* Schema.decodeUnknownEffect(ProductDetailPageRouteParams)({
+        id: link.pathname.split('/').at(-1),
+      });
+      const detail = yield* mountInRoute(<ProductDetailRoute context={context} routeParams={routeParams} />, {
+        language: 'en',
+        path: 'katalog/produkty/$id',
+        url: href,
+      });
+      yield* waitUntil(() => document.querySelector('[data-variant-target="selected"]') !== null);
+      expect(
+        document.querySelector<HTMLInputElement>('[data-variant-target="selected"] input[name^="variant-sku-"]')?.value,
+      ).toBe('0011');
+      expect(views.at(-1)?.productId).toBe(groupedProduct.id);
+      expect(buttons('Back to products')).toHaveLength(0);
+      yield* click('Back to price list');
+      yield* waitUntil(() => detail.router.state.location.pathname === listPath);
+      expect(Object.fromEntries(new URLSearchParams(detail.router.state.location.searchStr))).toEqual(
+        Object.fromEntries(new URLSearchParams(filters)),
+      );
+    });
+  },
+);
+
+it.live('opens the exact price-list SKU on the product even when the variant has no local base price', () => {
+  const { network, selections, state } = owners();
+  state.grouped = true;
+  return Effect.gen(function* openUnpriced() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    productDetailData.invalidate();
+    const context = { legalEntityId: id(17), principalId: id(27), tenantId };
+    const routeParams = yield* Schema.decodeUnknownEffect(ProductDetailPageRouteParams)({ id: groupedProduct.id });
+    yield* mountInRoute(<ProductDetailRoute context={context} routeParams={routeParams} />, {
+      path: 'katalog/produkty/$id',
+      url: `/cs/katalog/produkty/${groupedProduct.id}?priceListId=${id(11)}&variantId=${withoutBase.id}`,
+    });
+    yield* loaded(withoutBase.sku);
+    expect(buttons('Zpět na ceník')).toHaveLength(1);
+    expect(selections.map((request) => request.variantId)).toEqual([withoutBase.catalogVariantId]);
+    expect(text()).toContain('Pouze ke čtení');
+  });
+});
+
+it.live(
+  'shows the prices before a slow product lookup finishes, then adds the link without fetching prices again',
+  () => {
+    const { network, priceRequests, state, views } = owners();
+    return Effect.gen(function* slowProductLinks() {
+      const release = yield* Deferred.make<boolean>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, true));
+      state.linksReady = Deferred.await(release).pipe(Effect.asVoid);
+      yield* Layer.build(network);
+      yield* pinTestDocument;
+      yield* mountInRoute(<PriceLists id={id(11)} />, { url: `/cs/cenotvorba/ceniky/${id(11)}` });
+      yield* waitUntil(() => views.length === 1 && tableRows().length === 1);
+      expect(tableRows()).toEqual([expect.stringContaining('SKU-M6Šroub0,00 Kč')]);
+      expect(document.querySelector('tbody a')).toBeNull();
+      yield* Deferred.succeed(release, true);
+      yield* waitUntil(() => document.querySelector('tbody a') !== null);
+      yield* networkIdle;
+      expect(priceRequests).toHaveLength(1);
+      expect(views).toHaveLength(1);
+    });
+  },
+);
+
+it.live('rejects a Catalog variant from a different tenant before any local lookup', () => {
+  const { network, state, views } = owners();
+  state.foreignVariant = true;
+  return Effect.gen(function* foreignVariant() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists id={id(11)} />, { url: `/cs/cenotvorba/ceniky/${id(11)}` });
+    yield* loaded('Cenu nebo ceník nelze ověřit');
+    expect(views).toHaveLength(0);
+    expect(tableRows()).toHaveLength(0);
+  });
+});
+
+it.live('does not request a substitute when Catalog returns only a sibling', () => {
+  const { network, state, views } = owners();
+  state.wrongVariant = true;
+  return Effect.gen(function* missingVariant() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists id={id(11)} />, { url: `/cs/cenotvorba/ceniky/${id(11)}` });
+    yield* loaded('Položka není v katalogu dostupná');
+    expect(views).toHaveLength(0);
+    expect(document.querySelector('tbody a')).toBeNull();
+  });
+});
+
+for (const reason of ['missing', 'ambiguous', 'foreign', 'denied'] as const) {
+  it.live(`keeps the zero price readable without a link when the local identity is ${reason}`, () => {
+    const { network, state, views } = owners();
+    if (reason === 'missing') {
+      state.targets = [];
+    } else if (reason === 'ambiguous') {
+      state.targets.push({ catalogVariantId: variantRef.resourceId, productId: 'other' });
+    } else if (reason === 'foreign') {
+      state.targetsTenant = id(42);
+    } else {
+      state.linksDenied = true;
+    }
+    return Effect.gen(function* noGuess() {
+      yield* Layer.build(network);
+      yield* pinTestDocument;
+      yield* mountInRoute(<PriceLists id={id(11)} />, { url: `/cs/cenotvorba/ceniky/${id(11)}` });
+      yield* loaded(product.sku);
+      expect(views).toHaveLength(1);
+      expect(tableRows()).toEqual([expect.stringContaining('SKU-M6Šroub0,00 Kč')]);
+      expect(document.querySelector('tbody a')).toBeNull();
+      expect(buttons('Uložit')).toHaveLength(0);
+      if (reason !== 'missing') {
+        expect(text()).toContain(
+          reason === 'denied' ? 'K detailům produktů nemáte přístup' : 'Odkazy na produkty se nepodařilo načíst',
+        );
+      }
+    });
+  });
+}
 
 it.live('never guesses another company, variant, tenant or pricing scope', () => {
   const { listRequests, network, priceRequests, state } = owners();
@@ -505,14 +777,6 @@ it('matches grouped variants by saved identity, not display order, duplicate SKU
   ).toEqual([]);
 });
 
-const withoutBase = {
-  attributes: '',
-  catalogVariantId: id(3),
-  id: 'unpriced',
-  name: 'M8',
-  sku: 'SKU-M8',
-  unit: 'ks',
-} as const;
 const withBase = {
   attributes: '',
   catalogVariantId: id(7),

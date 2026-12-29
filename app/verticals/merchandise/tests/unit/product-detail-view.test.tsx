@@ -130,6 +130,7 @@ const element = () => (
     onTabChange={constVoid}
     product={shown}
     revision={1}
+    showTranslations
     tab={shownTab}
     vat={vat}
   />

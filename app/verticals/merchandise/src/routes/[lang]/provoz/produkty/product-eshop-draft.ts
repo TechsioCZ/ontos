@@ -60,10 +60,17 @@ export const localizedNamesOf = (value: EshopDraft): LocalizedNames =>
     }),
   );
 
-/** The slug of the draft (Czech, English, Slovak) the server refused as taken: the first one not already stored. */
-export const unsavedSlugOf = (product: ProductRecord, value: EshopDraft): string | undefined => {
+export const editableSlugsOf = (value: EshopDraft, showTranslations: boolean) =>
+  showTranslations ? [value.slug, value.slugEn, value.slugSk] : [value.slug];
+
+/** The slug the server refused as taken: the first editable one not already stored. */
+export const unsavedSlugOf = (
+  product: ProductRecord,
+  value: EshopDraft,
+  showTranslations: boolean,
+): string | undefined => {
   const stored = new Set([product.slug, product.localized?.en?.slug, product.localized?.sk?.slug]);
-  return [value.slug, value.slugEn, value.slugSk]
+  return editableSlugsOf(value, showTranslations)
     .map((slug) => slug.trim())
     .find((slug) => slug !== '' && !stored.has(slug));
 };
@@ -81,10 +88,13 @@ export const eshopCommandsOf = (
   productId: ProductRecord['id'],
   value: EshopDraft,
   confirmed: EshopDraft,
+  showTranslations: boolean,
 ): readonly ProductCommand[] => {
   const commands: ProductCommand[] = [];
+  // A draft restored across a deployment can still contain edits to now-hidden fields.
+  const translationsChanged = showTranslations && localizedChanged(value, confirmed);
   const settingsChanged =
-    localizedChanged(value, confirmed) ||
+    translationsChanged ||
     value.published !== confirmed.published ||
     value.slug !== confirmed.slug ||
     value.stockTracked !== confirmed.stockTracked ||
@@ -92,9 +102,7 @@ export const eshopCommandsOf = (
   if (settingsChanged) {
     const settings = { published: value.published, stockTracked: value.stockTracked } satisfies ProductPatch;
     const slugged: ProductPatch = value.slug.trim() === '' ? settings : { ...settings, slug: value.slug.trim() };
-    const named: ProductPatch = localizedChanged(value, confirmed)
-      ? { ...slugged, localized: localizedNamesOf(value) }
-      : slugged;
+    const named: ProductPatch = translationsChanged ? { ...slugged, localized: localizedNamesOf(value) } : slugged;
     const patch: ProductPatch =
       value.sourceBaseProduct === confirmed.sourceBaseProduct
         ? named

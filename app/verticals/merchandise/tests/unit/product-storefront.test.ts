@@ -29,7 +29,8 @@ it.effect('routes deployed companies to the matching product page and visibility
       [shop, 'sroubshop-storefront', 'shop'],
       [randomUUID(), 'n1-storefront', 'n1'],
     ] as const) {
-      const target = yield* resolve(id, env);
+      const { shop: target, showCatalogTranslations } = yield* resolve(id, env);
+      expect(showCatalogTranslations).toBe(id !== akros);
       const kind = yield* storefrontKindOf(id).pipe(
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
       );
@@ -38,15 +39,35 @@ it.effect('routes deployed companies to the matching product page and visibility
       expect(productHref(target?.origin, 'din-933')).toBe(`https://${host}.example.test/cs/produkt/din-933`);
       expect(productHref(target?.origin, null)).toBeUndefined();
     }
-    expect(yield* resolve(ESHOP_LEGAL_ENTITY_ID, env)).toBeUndefined();
+    const demo = yield* resolve(ESHOP_LEGAL_ENTITY_ID, env);
+    expect(demo.shop).toBeUndefined();
+    expect(demo.showCatalogTranslations).toBe(true);
+  }),
+);
+
+it.effect('only the configured AKROS hides translations even without a public URL', () =>
+  Effect.gen(function* withoutOrigin() {
+    const akros = randomUUID();
+    const shop = randomUUID();
+    const config = ConfigProvider.fromUnknown({
+      ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: akros,
+      ONTOS_SHOP_STOREFRONT_LEGAL_ENTITY_ID: shop,
+    });
+    for (const id of [akros, shop, AKROS_PLAYGROUND_LEGAL_ENTITY_ID]) {
+      const presentation = yield* productStorefrontOf(id, { akros: '', shop: '' }).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, config),
+      );
+      expect(presentation.shop).toBeUndefined();
+      expect(presentation.showCatalogTranslations).toBe(id !== akros);
+    }
   }),
 );
 
 it.effect('keeps the local storefront fixtures without deployment mappings', () =>
   Effect.gen(function* fixtureStorefronts() {
     expect(yield* resolve(AKROS_PLAYGROUND_LEGAL_ENTITY_ID, {})).toEqual({
-      origin: 'https://akros.example.test/cs',
-      storefrontAppId: 'akros-storefront',
+      shop: { origin: 'https://akros.example.test/cs', storefrontAppId: 'akros-storefront' },
+      showCatalogTranslations: false,
     });
     for (const env of [{}, { ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: AKROS_LEGAL_ENTITY_ID }]) {
       expect(
@@ -55,10 +76,12 @@ it.effect('keeps the local storefront fixtures without deployment mappings', () 
         ),
       ).toBe('sroubshop');
       expect(yield* resolve(AKROS_LEGAL_ENTITY_ID, env)).toEqual({
-        origin: 'https://shop.example.test/cs',
-        storefrontAppId: 'sroubshop-storefront',
+        shop: { origin: 'https://shop.example.test/cs', storefrontAppId: 'sroubshop-storefront' },
+        showCatalogTranslations: true,
       });
     }
-    expect(yield* resolve(randomUUID(), {})).toBeUndefined();
+    const other = yield* resolve(randomUUID(), {});
+    expect(other.shop).toBeUndefined();
+    expect(other.showCatalogTranslations).toBe(true);
   }),
 );

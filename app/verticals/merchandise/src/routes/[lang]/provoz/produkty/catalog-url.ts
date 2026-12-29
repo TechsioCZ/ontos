@@ -5,11 +5,13 @@ import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import {
   CatalogCategoryIdSchema,
+  PriceGroupIdReferenceSchema,
   ProductIdReferenceSchema,
   VariantIdReferenceSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Option, Schema } from 'effect';
 import { useMemo } from 'react';
+import type { PriceListTarget, ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { ProductsPage } from './products-table.tsx';
 
 // A deep link may select a stored record, never a draft, authority, permission or return URL.
@@ -26,6 +28,8 @@ const queryFields = Schema.Struct({
   itemsSort: parameter,
   lowStock: parameter,
   page: parameter,
+  priceListId: Schema.optionalKey(PriceGroupIdReferenceSchema),
+  priceListSearch: parameter,
   productId: Schema.optionalKey(ProductIdReferenceSchema),
   productRevision: parameter,
   products: parameter,
@@ -106,15 +110,34 @@ const ProductDetailTabSchema = Schema.Literals([
 export type ProductDetailTab = typeof ProductDetailTabSchema.Type;
 export const isProductDetailTab = Schema.is(ProductDetailTabSchema);
 
+const isPriceListId = Schema.is(PriceGroupIdReferenceSchema.check(Schema.isUUID()));
 export const productTab = (
-  name: string | undefined,
+  { priceListId, tab }: CatalogQuery,
   variantId: string | undefined,
-  imported: boolean,
+  product: ProductRecord,
 ): ProductDetailTab => {
-  if (isProductDetailTab(name) && (name !== 'priceLists' || imported)) {
-    return name;
+  const imported = product.importedVia === 'symmy';
+  if (isProductDetailTab(tab) && (tab !== 'priceLists' || imported)) {
+    return tab;
   }
-  return variantId === undefined ? 'detail' : 'variants';
+  if (variantId === undefined) {
+    return 'detail';
+  }
+  // The variant editor requires a local price. The read-only comparison also shows a linked SKU without one.
+  if (
+    imported &&
+    isPriceListId(priceListId) &&
+    product.variants?.some(
+      (variant) =>
+        variant.id === variantId &&
+        variant.catalogVariantId !== undefined &&
+        variant.priceMinor === undefined &&
+        variant.active !== false,
+    ) === true
+  ) {
+    return 'priceLists';
+  }
+  return 'variants';
 };
 
 /** A product detail can have its own price-list query. Keep the product directory filters separate,
@@ -136,6 +159,48 @@ export const productDirectorySearch = (query: CatalogQuery) =>
       tag: query.tag,
     },
   );
+
+/** Keep the comparison selection and both pages separate from the product's own variant and tabs. */
+const priceListSearch = (query: CatalogQuery) =>
+  catalogHref(
+    '',
+    {},
+    {
+      guide: query.guide,
+      itemsPage: query.itemsPage,
+      itemsSize: query.itemsSize,
+      itemsSort: query.itemsSort,
+      page: query.page,
+      productId: query.productId,
+      q: query.q,
+      size: query.size,
+      sort: query.sort,
+      state: query.state,
+      variantId: query.variantId,
+    },
+  );
+
+export const priceListEntryHref = (url: CatalogUrl, listId: string, target: PriceListTarget) =>
+  catalogHref(
+    `${url.directory('products')}/${encodeURIComponent(target.productId)}`,
+    {},
+    {
+      priceListId: listId,
+      priceListSearch: priceListSearch(url.query),
+      variantId: target.variantId,
+    },
+  );
+
+export const productBackDestination = ({ directory, query }: CatalogUrl) =>
+  isPriceListId(query.priceListId)
+    ? {
+        href: `${directory('priceLists')}/${query.priceListId}${priceListSearch(catalogSearch(query.priceListSearch ?? ''))}`,
+        label: 'priceLists.backToDetail',
+      }
+    : {
+        href: `${directory('products')}${productDirectorySearch(catalogSearch(query.products ?? ''))}`,
+        label: 'detail.back',
+      };
 
 export const productDirectoryQuery = (query: CatalogQuery): ProductListQuery => {
   const { pageIndex, pageSize } = pageOf(query, directorySizes);

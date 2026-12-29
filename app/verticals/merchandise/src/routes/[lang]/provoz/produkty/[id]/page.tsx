@@ -23,7 +23,7 @@ import {
   productScope,
   useProductDetail,
 } from '../products-api.ts';
-import { catalogSearch, productDirectorySearch, productTab, useCatalogUrl } from '../catalog-url.ts';
+import { productBackDestination, productTab, useCatalogUrl } from '../catalog-url.ts';
 import { ProductDetailView } from '../product-detail-dialog.tsx';
 import { productVariantIdFromSearch } from '../product-variant-destination.ts';
 import { UltramodernRouteHead } from '../../../../ultramodern-route-head';
@@ -74,10 +74,11 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
   const input = detailInput(legalEntityId, routeParams.id, context, revisionHint);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const state = useProductDetail(legalEntityId, routeParams.id, context, revisionHint, refreshVersion);
-  const returnSearch = productDirectorySearch(catalogSearch(url.query.products ?? ''));
+  const { href: backHref, label } = productBackDestination(url);
+  const backLabel = k(label);
   const back = () => {
     void browserRuntime.runPromise(
-      Effect.tryPromise(navigate.bind(undefined, { href: `${url.directory('products')}${returnSearch}` })).pipe(
+      Effect.tryPromise(navigate.bind(undefined, { href: backHref })).pipe(
         Effect.timeout('10 seconds'),
         Effect.matchEffect({
           onFailure: (error) =>
@@ -133,6 +134,7 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
       )}
       {state.status === 'ready' ? (
         <ProductDetailView
+          backLabel={backLabel}
           canMoveStock={state.response.canWrite}
           canWrite={state.response.canManageCatalog ?? state.response.canWrite}
           cuttingCapability={state.response.canConfigureCutting === true ? 'configure' : undefined}
@@ -157,7 +159,8 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
           onTabChange={(next) => url.update({ tab: next === 'detail' && variantId === undefined ? undefined : next })}
           product={state.product}
           revision={state.response.revision}
-          tab={productTab(url.query.tab, variantId, state.product.importedVia === 'symmy')}
+          showTranslations={state.response.showCatalogTranslations === true}
+          tab={productTab(url.query, variantId, state.product)}
           variantId={variantId}
           vat={companyVatOf(state.response)}
         />
@@ -178,7 +181,7 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
             </Button>
           )}
           <Button appearance="outline" onClick={back} severity="secondary">
-            {k('detail.back')}
+            {backLabel}
           </Button>
         </div>
       )}

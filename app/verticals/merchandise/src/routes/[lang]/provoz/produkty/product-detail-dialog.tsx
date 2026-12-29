@@ -76,6 +76,7 @@ import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.t
 import { useRecordForm } from '../../../../ui/record-form.ts';
 
 export interface ProductDetailViewProps {
+  readonly backLabel?: string;
   readonly canMoveStock?: boolean;
   readonly canWrite: boolean;
   /** The product's tree category with its path label; null when it has none. */
@@ -98,6 +99,7 @@ export interface ProductDetailViewProps {
   readonly onTabChange: (tab: ProductDetailTab) => void;
   readonly product: ProductRecord;
   readonly revision: number;
+  readonly showTranslations: boolean;
   readonly storefrontOrigin?: string;
   /** The active tab, owned by the page so that it survives the remount after a product reload. */
   readonly tab: ProductDetailTab;
@@ -594,6 +596,7 @@ const DetailForm = (props: DetailFormProps) => {
  * instead of being overwritten. The active tab is owned by the page.
  */
 export const ProductDetailView = ({
+  backLabel,
   canWrite,
   canMoveStock = canWrite,
   category = null,
@@ -608,6 +611,7 @@ export const ProductDetailView = ({
   onTabChange,
   product,
   revision,
+  showTranslations,
   storefrontOrigin,
   tab,
   variantId,
@@ -665,7 +669,7 @@ export const ProductDetailView = ({
               onClick={() => onBack()}
               severity="secondary"
             >
-              {k('detail.back')}
+              {backLabel ?? k('detail.back')}
             </Button>
           }
           description={
@@ -779,6 +783,7 @@ export const ProductDetailView = ({
               onReload={onReload}
               product={product}
               revision={revision}
+              showTranslations={showTranslations}
             />
           </Tabs.Content>
           <Tabs.Content className="py-200" value="content">
