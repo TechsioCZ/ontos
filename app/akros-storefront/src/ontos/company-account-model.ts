@@ -6,6 +6,7 @@ export const COMPANY_PERMISSIONS = [
   "counterparty.purchase.submit",
   "counterparty.approval.decide",
   "counterparty.approval.request.manage",
+  "counterparty.cart.read",
   "counterparty.access.read",
   "counterparty.access.manage",
   "counterparty.settings.price_group.manage",

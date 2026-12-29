@@ -148,6 +148,7 @@ export const cs = {
           "counterparty.approval_hierarchy.manage": "Správa schvalovací hierarchie",
           "counterparty.approval.decide": "Schválení objednávky",
           "counterparty.approval.request.manage": "Správa žádostí o schválení",
+          "counterparty.cart.read": "Čtení košíku",
           "counterparty.history.read_all": "Historie všech objednávek",
           "counterparty.history.read_own": "Historie vlastních objednávek",
           "counterparty.profile.read": "Čtení profilu",
