@@ -151,6 +151,7 @@ export const en: Dictionary = {
           "counterparty.approval_hierarchy.manage": "Manage approval hierarchy",
           "counterparty.approval.decide": "Approve order",
           "counterparty.approval.request.manage": "Manage approval requests",
+          "counterparty.cart.read": "Read cart",
           "counterparty.history.read_all": "All orders history",
           "counterparty.history.read_own": "Own orders history",
           "counterparty.profile.read": "Read profile",
