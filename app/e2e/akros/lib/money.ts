@@ -20,7 +20,7 @@ export interface LineInput {
 }
 
 export interface ShippingInput {
-  /** Shipping prices are gross tariffs (PPL 12900 minor units = 129 Kč). */
+  /** Shipping prices are gross tariffs in minor units. */
   grossMinor: number;
   vatRate: number;
 }
@@ -48,7 +48,7 @@ export const lineNetMinor = (quantity: number, netUnitMinor: number): number => 
 /** VAT of a net amount, half-up once. vatOfNetMinor(221300, 21) === 46473 */
 export const vatOfNetMinor = (netMinor: number, vatRate: number): number => divHalfUp(netMinor * vatRate, 100);
 
-/** Net contained in a gross tariff, half-up. netOfGrossMinor(12900, 21) === 10661 (PPL 129 Kč = 106,61 + 22,39 VAT) */
+/** Net contained in a gross tariff, half-up. netOfGrossMinor(13000, 21) === 10744 (PPL 130 Kč = 107,44 + 22,56 VAT) */
 export const netOfGrossMinor = (grossMinor: number, vatRate: number): number =>
   divHalfUp(grossMinor * 100, 100 + vatRate);
 
@@ -57,9 +57,8 @@ export const netOfGrossMinor = (grossMinor: number, vatRate: number): number =>
  * every net at that rate, goods and shipping together). The goods alone ("Zboží s DPH", the cart summary before a
  * shipping method is chosen) are the same rule over the lines only.
  *
- * netFirstTotals([{ netUnitMinor: 100, vatRate: 21, quantity: 2003 }, { netUnitMinor: 200, vatRate: 21, quantity: 105 }],
- *   { grossMinor: 12900, vatRate: 21 })
- *   → goodsNet 221300, goodsVat 46473, goodsGross 267773; shipping net 10661; net 231961, VAT 48712, total 280673
+ * AKROS E2E-01: netFirstTotals([{ netUnitMinor: 150, vatRate: 21, quantity: 450 }], { grossMinor: 13000, vatRate: 21 })
+ *   → goodsNet 67500, goodsVat 14175, goodsGross 81675; shipping net 10744; net 78244, VAT 16431, total 94675
  */
 export function netFirstTotals(lines: LineInput[], shipping?: ShippingInput, paymentFeeMinor = 0): Totals {
   const goods = new Map<number, number>();
@@ -89,7 +88,7 @@ export function netFirstTotals(lines: LineInput[], shipping?: ShippingInput, pay
 }
 
 /**
- * Minor units of the first Czech amount in a text: "1 234,56 Kč" → 123456, "129 Kč" → 12900,
+ * Minor units of the first Czech amount in a text: "1 234,56 Kč" → 123456, "130 Kč" → 13000,
  * "Celkem s DPH 1 861,32 Kč" → 186132. Throws on "—" or text without digits (the revalidation placeholder is never a price).
  */
 export function parseCzk(text: string): number {

@@ -18,8 +18,8 @@ export const CATALOG = {
 
 export const CZ_MARKET = {
   vatRate: 21,
-  /** PPL tariff, gross. */
-  shipping: { id: 'PPL', grossMinor: 12900, vatRate: 21 },
+  /** AKROS §15: PPL to an address, 130 Kč including VAT, before any COD fee. */
+  shipping: { id: 'PPL', grossMinor: 13_000, vatRate: 21 },
   /** Bank transfer in advance: no fee. */
   payment: { id: 'BANK_TRANSFER_ADVANCE', feeMinor: 0 },
 } as const;
