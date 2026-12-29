@@ -1,6 +1,6 @@
 // Page data of the staff E-shop screens (definePageData: prepared before the Shell reveals a page, kept per document,
 // revalidated after writes and live changes) and the one way they run Market Actions and merchandise commands.
-import type { AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
 import type { WarehouseDisplay } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { ManageCatalogPayloadSchema } from '@app/merchandise/apis/manage-catalog-action';
@@ -258,10 +258,11 @@ export const saveStorefrontCatalog = (
   revision: number,
   warehouseDisplay?: WarehouseDisplay,
   parcelTariffs?: AkrosParcelSettings,
+  onlinePaymentByShipping?: AkrosOnlinePayment,
 ) => {
   const listing = { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly, storefrontAppId };
-  const command =
-    storefrontAppId === 'akros-storefront' && parcelTariffs !== undefined ? { ...listing, parcelTariffs } : listing;
+  const delivery = parcelTariffs === undefined ? listing : { ...listing, parcelTariffs };
+  const command = onlinePaymentByShipping === undefined ? delivery : { ...delivery, onlinePaymentByShipping };
   return marketActionEffect(
     Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
       command: warehouseDisplay === undefined ? command : { ...command, warehouseDisplay },

@@ -97,6 +97,7 @@ import {
   orderCurrency,
   paymentFitsShipping,
   sameSku,
+  akrosOnlinePaymentOf,
   akrosParcelSettingsOf,
   shippingMethodFor,
   shippingMethods,
@@ -151,7 +152,11 @@ import {
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
 import { akrosPickupBranches, quoteAkrosShipping } from '@app/merchandise-storefront-contracts/akros-shipping';
-import type { AkrosShipment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type {
+  AkrosOnlinePayment,
+  AkrosShipment,
+  AkrosParcelSettings,
+} from '@app/merchandise-storefront-contracts/akros-shipping';
 import { offeredShippingMethodsOf } from '../../shared/domain/storefront-shipping.ts';
 import {
   assignCategory,
@@ -3627,11 +3632,14 @@ const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
 /** Every payment method the storefront API can offer; the storefront's own config removes online card payment. */
 const offeredPaymentMethods = ['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const;
 
-const checkoutPaymentMethods = (shippingOffer: readonly ShippingMethod[]) =>
+const onlinePaymentPolicy = (state: MerchandiseState, input: MerchandiseCommandInput) =>
+  input.akrosStorefront === true ? akrosOnlinePaymentOf(state.storefrontCatalogSettings ?? {}) : undefined;
+
+const checkoutPaymentMethods = (shippingOffer: readonly ShippingMethod[], online: AkrosOnlinePayment | undefined) =>
   offeredPaymentMethods.map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
-    shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping)),
+    shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping, online)),
     title: storefrontPaymentMethods[id].label,
   }));
 
@@ -3670,7 +3678,10 @@ const checkoutOffers = (
   const checkout = {
     carrierTrackingAvailable: false,
     paymentAvailable: true,
-    paymentMethods: checkoutPaymentMethods(shippingOffer),
+    paymentMethods: checkoutPaymentMethods(
+      shippingOffer,
+      akros ? akrosOnlinePaymentOf(settings ?? {}) : undefined,
+    ).filter((method) => method.shippingMethodIds.length > 0),
     shippingMethods: checkoutShippingMethods(pricing, shippingOffer, parcelTariffs, akros),
   } as const;
   return parcelTariffs === undefined ? checkout : { ...checkout, parcelTariffs };
@@ -4250,6 +4261,7 @@ const checkedStorefrontPayment = (
   market: OrderMarket | undefined,
   issues: StorefrontIssue[],
   parcel: ParcelQuote,
+  online: AkrosOnlinePayment | undefined,
 ): OrderPayment | undefined => {
   const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods;
   if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
@@ -4257,7 +4269,10 @@ const checkedStorefrontPayment = (
       code: 'PAYMENT_UNAVAILABLE',
       message: 'Zvolený způsob platby není k dispozici. Vyberte prosím jiný.',
     });
-  } else if (value.paymentMethod !== undefined && !paymentFitsShipping(value.paymentMethod, value.shippingMethod)) {
+  } else if (
+    value.paymentMethod !== undefined &&
+    !paymentFitsShipping(value.paymentMethod, value.shippingMethod, online)
+  ) {
     issues.push({
       code: 'PAYMENT_SHIPPING_MISMATCH',
       message: 'Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.',
@@ -4331,6 +4346,7 @@ const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrd
 const startStorefrontPayment = (
   state: MerchandiseState,
   value: CommandOf<'StartStorefrontPayment'>,
+  online: AkrosOnlinePayment | undefined,
 ): MerchandiseChange => {
   const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
   const proven =
@@ -4354,6 +4370,9 @@ const startStorefrontPayment = (
   }
   if (order.payment.status === 'PAID') {
     return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
+  }
+  if (order.shipping !== undefined && !paymentFitsShipping(order.payment.method, order.shipping.method, online)) {
+    return refused('ORDER_NOT_PAYABLE', 'Online platba není pro zvolenou dopravu k dispozici.');
   }
   const started = storefrontResultOf(order, 'PAYMENT_STARTED');
   return {
@@ -4537,7 +4556,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   checkedStorefrontShippingOffer(value, input, issues);
   const parcel = parcelForOrder(value.shippingMethod, state, market, input, lines, measurements);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues, parcel);
-  const payment = checkedStorefrontPayment(value, market, issues, parcel);
+  const payment = checkedStorefrontPayment(value, market, issues, parcel, onlinePaymentPolicy(state, input));
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -4952,10 +4971,18 @@ const PAYMENT_SHIPPING_MISMATCH_REASON =
   'Zvolená doprava nejde s platbou objednávky: dobírka jen s dopravcem, platba v prodejně jen s osobním odběrem.';
 
 /** An edit naming a shipping that the order's payment cannot take (see `paymentFitsShipping`). */
-const shippingPaymentMismatch = (existing: Order, value: CommandOf<'EditOrder'>): boolean =>
+const shippingPaymentMismatch = (
+  existing: Order,
+  value: CommandOf<'EditOrder'>,
+  online: AkrosOnlinePayment | undefined,
+): boolean =>
   value.shipping !== undefined &&
   existing.payment !== undefined &&
-  !paymentFitsShipping(existing.payment.method, value.shipping.method);
+  !paymentFitsShipping(
+    existing.payment.method,
+    value.shipping.method,
+    existing.shipping?.method === value.shipping.method ? undefined : online,
+  );
 
 const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   state: MerchandiseState,
@@ -4978,7 +5005,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
     return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
   }
-  if (shippingPaymentMismatch(existing, value)) {
+  if (shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))) {
     return yield* conflict(PAYMENT_SHIPPING_MISMATCH_REASON);
   }
   const history: OrderHistoryEntry[] = [];
@@ -5084,31 +5111,21 @@ const configureStorefrontCatalog = (
 ): Effect.Effect<MerchandiseChange, MerchandiseCommandError> => {
   const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
   if (
-    command.parcelTariffs !== undefined &&
+    (command.parcelTariffs !== undefined || command.onlinePaymentByShipping !== undefined) &&
     (input.akrosStorefront !== true || command.storefrontAppId !== 'akros-storefront')
   ) {
-    return Effect.fail(conflict('Ceník balíkové dopravy patří pouze e-shopu AKROS.'));
+    return Effect.fail(conflict('Nastavení dopravy a online plateb patří pouze e-shopu AKROS.'));
   }
-  const settings = { ...current, mainSourceProductsOnly: command.mainSourceProductsOnly };
-  const listing =
-    command.parcelTariffs === undefined ? settings : { ...settings, parcelTariffs: command.parcelTariffs };
+  const { _tag, storefrontAppId, ...patch } = command;
+  const settings = { ...current, ...patch };
   return Effect.succeed({
     entityIds: [],
-    state:
-      current?.mainSourceProductsOnly === command.mainSourceProductsOnly &&
-      (command.parcelTariffs === undefined || Equal.equals(current.parcelTariffs, command.parcelTariffs)) &&
-      (command.warehouseDisplay === undefined || current.warehouseDisplay === command.warehouseDisplay)
-        ? state
-        : {
-            ...state,
-            storefrontCatalogSettings: {
-              ...state.storefrontCatalogSettings,
-              [command.storefrontAppId]:
-                command.warehouseDisplay === undefined
-                  ? listing
-                  : { ...listing, warehouseDisplay: command.warehouseDisplay },
-            },
-          },
+    state: Equal.equals(current, settings)
+      ? state
+      : {
+          ...state,
+          storefrontCatalogSettings: { ...state.storefrontCatalogSettings, [storefrontAppId]: settings },
+        },
   });
 };
 
@@ -5139,7 +5156,7 @@ const commandChange = (
     return abandonStorefrontSubmission(state, command);
   }
   if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
-    return Effect.succeed(startStorefrontPayment(state, command));
+    return Effect.succeed(startStorefrontPayment(state, command, onlinePaymentPolicy(state, input)));
   }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);

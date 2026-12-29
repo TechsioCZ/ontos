@@ -112,6 +112,7 @@ it.live('lists only main products by default on AKROS and SroubShop and on no ot
       yield* mount(true, appId);
       expect(input().checked).toBe(checked);
       expect(tariff('PPL-maxLengthCm') !== null).toBe(appId === 'akros-storefront');
+      expect(tariff('comgate-PPL') !== null).toBe(appId === 'akros-storefront');
       expect(text().includes(copy('eshops.warehouses.label'))).toBe(appId !== 'n1-storefront');
       unmountAll();
     }
@@ -183,6 +184,7 @@ it.live('offers no Save action without catalog management permission', () =>
     expect(input().checked).toBe(true);
     expect(input().readOnly).toBe(true);
     expect(tariff('DPD-codMinor')?.readOnly).toBe(true);
+    expect(tariff('comgate-PPL')?.disabled).toBe(true);
     expect(text()).toContain(copy('eshops.warehouses.label'));
     expect(text()).toContain(copy('eshops.warehouses.availability'));
     expect(document.querySelector('input[type="radio"]')).toBeNull();
@@ -258,6 +260,34 @@ it.live('saves exact AKROS tariffs without changing listing or warehouse prefere
       },
     ]);
     expect(save().disabled).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('saves a Comgate change only for the selected AKROS service and never enables Toptrans', () =>
+  Effect.gen(function* cardSetting() {
+    yield* mount();
+    expect(tariff('comgate-PPL')?.checked).toBe(true);
+    expect(tariff('comgate-DPD')?.checked).toBe(true);
+    expect(tariff('comgate-OSOBNI_ODBER')?.checked).toBe(true);
+    expect(tariff('comgate-TOPTRANS')).toBeNull();
+    yield* acted(() => tariff('comgate-PPL')?.click());
+    yield* settle;
+    expect(commands).toEqual([]);
+    yield* clickSave();
+    yield* networkIdle;
+    yield* waitUntil(saved);
+    expect(commands).toEqual([
+      {
+        command: {
+          _tag: 'ConfigureStorefrontCatalog',
+          mainSourceProductsOnly: true,
+          onlinePaymentByShipping: { DPD: true, OSOBNI_ODBER: true, PPL: false },
+          storefrontAppId: 'akros-storefront',
+          warehouseDisplay: 'availability',
+        },
+        expectedRevision: 17,
+      },
+    ]);
   }).pipe(Effect.provide(network)),
 );
 

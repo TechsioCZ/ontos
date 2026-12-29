@@ -1,7 +1,14 @@
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
-import { AkrosParcelSettingsSchema, AkrosPickupBranchSchema, defaultAkrosParcelSettings } from './akros-shipping.ts';
+import {
+  AkrosOnlinePaymentSchema,
+  AkrosParcelSettingsSchema,
+  AkrosPickupBranchSchema,
+  defaultAkrosOnlinePayment,
+  defaultAkrosParcelSettings,
+} from './akros-shipping.ts';
+import type { AkrosOnlinePayment } from './akros-shipping.ts';
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
@@ -312,12 +319,15 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
   Schema.Struct({
     feedLocks: Schema.optionalKey(Schema.Array(FeedLockSchema)),
     mainSourceProductsOnly: Schema.Boolean,
+    onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
     parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
 const akrosShopId = StorefrontAppIdSchema.make('akros-storefront');
+export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.onlinePaymentByShipping ?? defaultAkrosOnlinePayment;
 /** Both AKROS channels use the company's current CZK parcel settings. */
 export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
   settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
@@ -748,7 +758,11 @@ export const storefrontPaymentMethods = {
  * carrier (the carrier collects it), and online card payment never with Toptrans (AKROS restricts that pairing);
  * online payment otherwise goes with every shipping, as does a bank-transfer invoice.
  */
-export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
+export const paymentFitsShipping = (
+  payment: StorefrontPaymentMethod,
+  shipping: ShippingMethod,
+  online?: AkrosOnlinePayment,
+): boolean => {
   if (payment === 'CASH_AT_STORE') {
     return shipping === 'OSOBNI_ODBER';
   }
@@ -756,6 +770,9 @@ export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: 
     return shipping !== 'OSOBNI_ODBER';
   }
   if (payment === 'ONLINE_GATEWAY') {
+    if (shipping === 'PPL' || shipping === 'DPD' || shipping === 'OSOBNI_ODBER') {
+      return online?.[shipping] ?? true;
+    }
     return shipping !== 'TOPTRANS';
   }
   return true;

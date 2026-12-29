@@ -1,7 +1,39 @@
-import { FormInput } from '@app/admin-ui/form-controls';
+import { FormInput, Switch } from '@app/admin-ui/form-controls';
 import { Schema } from 'effect';
 import { AkrosParcelSettingsSchema } from '@app/merchandise-storefront-contracts/akros-shipping';
-import type { AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+
+const cardServices = [
+  { id: 'PPL', label: 'PPL na adresu' },
+  { id: 'DPD', label: 'DPD na adresu' },
+  { id: 'OSOBNI_ODBER', label: 'Osobní odběr' },
+] as const;
+
+export const OnlinePaymentByShipping = ({
+  disabled,
+  onChange,
+  value,
+}: {
+  readonly disabled: boolean;
+  readonly onChange: (value: AkrosOnlinePayment) => void;
+  readonly value: AkrosOnlinePayment;
+}) => (
+  <fieldset className="grid w-full gap-150">
+    <legend className="font-medium">Platba kartou přes Comgate</legend>
+    {cardServices.map(({ id, label }) => (
+      <Switch
+        checked={value[id]}
+        disabled={disabled}
+        key={id}
+        name={`comgate-${id}`}
+        onCheckedChange={(checked) => onChange({ ...value, [id]: checked })}
+      >
+        {label}
+      </Switch>
+    ))}
+    <p>U dopravy TOPTRANS není platba přes Comgate dostupná.</p>
+  </fieldset>
+);
 
 const carriers = ['PPL', 'DPD'] as const;
 const fields = [

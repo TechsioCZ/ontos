@@ -641,6 +641,17 @@ describe("real order boundary", () => {
     expect(await actions()).toHaveLength(0);
   });
 
+  it("does not invent a card offer when the owner has disabled it", async () => {
+    const checkout = await routeRequest("/api/ontos/checkout", {
+      headers: { "x-akros-market-locale": marketLocale },
+    });
+    expect(checkout.status).toBe(200);
+    const { paymentMethods } = await checkout.json();
+    expect(paymentMethods).not.toContainEqual(expect.objectContaining({ id: "ONLINE_GATEWAY" }));
+    const rejected = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });
+    expect(rejected.status).toBe(400);
+    expect(await actions()).toHaveLength(0);
+  });
   it("redirects an online card order to the signed mock hosted payment page", async () => {
     onlinePayment = true;
     const response = await submit("Company", "PPL", { paymentMethodId: "ONLINE_GATEWAY" });

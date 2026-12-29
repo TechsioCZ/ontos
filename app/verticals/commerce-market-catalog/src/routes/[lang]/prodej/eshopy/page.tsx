@@ -3,6 +3,7 @@ import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster, useRecordDraft } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import {
+  akrosOnlinePaymentOf,
   akrosParcelSettingsOf,
   mainSourceProductsOnlyFor,
   WarehouseDisplaySchema,
@@ -53,7 +54,14 @@ import {
   saveStorefrontCatalog,
   storefrontsData,
 } from '../../../../market-admin/page-data.ts';
-import { parcelDraft, ParcelTariffs, parcelValue, validParcels } from '../../../../market-admin/parcel-tariffs.tsx';
+import type { AkrosOnlinePayment } from '@app/merchandise-storefront-contracts/akros-shipping';
+import {
+  OnlinePaymentByShipping,
+  parcelDraft,
+  ParcelTariffs,
+  parcelValue,
+  validParcels,
+} from '../../../../market-admin/parcel-tariffs.tsx';
 import type { ParcelDraft } from '../../../../market-admin/parcel-tariffs.tsx';
 import type { WriteFailure } from '../../../../market-admin/page-data.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
@@ -175,7 +183,12 @@ export const StorefrontListingSetting = ({
   const showsWarehouses = showsProductWarehouses(appId);
   const catalog = settings.storefrontCatalogSettings ?? {};
   const record = useRecordDraft<
-    { mainSourceProductsOnly: boolean; parcels: ParcelDraft | null; warehouseDisplay: WarehouseDisplay },
+    {
+      mainSourceProductsOnly: boolean;
+      online: AkrosOnlinePayment | null;
+      parcels: ParcelDraft | null;
+      warehouseDisplay: WarehouseDisplay;
+    },
     never
   >({
     isValid: ({ parcels }) => settings.canManageCatalog === true && (parcels === null || validParcels(parcels)),
@@ -192,6 +205,7 @@ export const StorefrontListingSetting = ({
         value.parcels !== null && !Equal.equals(value.parcels, confirmed.parcels)
           ? parcelValue(value.parcels)
           : undefined,
+        value.online !== null && !Equal.equals(value.online, confirmed.online) ? value.online : undefined,
       ).pipe(
         Effect.map((outcome) => {
           if (!outcome.ok) {
@@ -210,6 +224,7 @@ export const StorefrontListingSetting = ({
     },
     server: {
       mainSourceProductsOnly: mainSourceProductsOnlyFor(catalog, appId),
+      online: appId === 'akros-storefront' ? akrosOnlinePaymentOf(catalog) : null,
       parcels: appId === 'akros-storefront' ? parcelDraft(akrosParcelSettingsOf(catalog)) : null,
       warehouseDisplay: warehouseDisplayFor(catalog, appId),
     },
@@ -256,6 +271,13 @@ export const StorefrontListingSetting = ({
           </p>
         )}
       </FormRoot>
+      {record.draft.online !== null && (
+        <OnlinePaymentByShipping
+          disabled={saving || settings.canManageCatalog !== true}
+          onChange={(online) => record.setDraft((draft) => ({ ...draft, online }))}
+          value={record.draft.online}
+        />
+      )}
       {record.draft.parcels !== null && (
         <ParcelTariffs
           draft={record.draft.parcels}

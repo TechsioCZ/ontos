@@ -11,6 +11,15 @@ export const akrosPickupBranches = [
   { code: '006', title: 'Údlice' },
 ] as const satisfies typeof AkrosPickupLocationsSchema.Type;
 
+/** TOPTRANS cannot be paid online. A switch may further restrict, never extend, the supported combinations. */
+export const AkrosOnlinePaymentSchema = Schema.Struct({
+  DPD: Schema.Boolean,
+  OSOBNI_ODBER: Schema.Boolean,
+  PPL: Schema.Boolean,
+});
+export type AkrosOnlinePayment = typeof AkrosOnlinePaymentSchema.Type;
+export const defaultAkrosOnlinePayment: AkrosOnlinePayment = { DPD: true, OSOBNI_ODBER: true, PPL: true };
+
 const amount = Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 0 }));
 const limit = Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 1 }));
 const parcelTerms = Schema.Struct({

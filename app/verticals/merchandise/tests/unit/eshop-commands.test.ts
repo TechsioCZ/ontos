@@ -2258,6 +2258,62 @@ it.effect('edited AKROS parcel limits change the next quote and cannot be config
   }),
 );
 
+const configureCardServices = (enabled: boolean): CommandInput => ({
+  _tag: 'ConfigureStorefrontCatalog',
+  mainSourceProductsOnly: true,
+  onlinePaymentByShipping: { DPD: true, OSOBNI_ODBER: enabled, PPL: enabled },
+  storefrontAppId: 'akros-storefront',
+});
+
+it.effect('AKROS shipping policy blocks stale card submissions and starts without losing an existing settlement', () =>
+  Effect.gen(function* cardShippingPolicy() {
+    const state = yield* seeded;
+    const clientRequestId = 'card-policy-ppl-001';
+    const card = guestOrder({ clientRequestId, paymentMethod: 'ONLINE_GATEWAY' });
+    const placed = yield* applyParcelCommand(state, card);
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
+    const denied = yield* apply(state, configureCardServices(false), 'not-akros').pipe(Effect.flip);
+    expect(isConflict(denied)).toBe(true);
+    const disabled = yield* applyParcelCommand(placed.state, configureCardServices(false));
+    const start = { _tag: 'StartStorefrontPayment', clientRequestId, orderId } as const;
+    const blocked = yield* applyParcelCommand(disabled.state, start);
+    expect(blocked.storefrontOrder?.issues[0]?.code).toBe('ORDER_NOT_PAYABLE');
+    for (const selection of [
+      { shippingMethod: 'PPL' },
+      { pickupBranch: '011', shippingMethod: 'OSOBNI_ODBER' },
+      { shippingMethod: 'TOPTRANS' },
+    ] as const) {
+      const attempt = yield* applyParcelCommand(
+        disabled.state,
+        guestOrder({
+          clientRequestId: `disabled-${selection.shippingMethod}`,
+          paymentMethod: 'ONLINE_GATEWAY',
+          ...selection,
+        }),
+      );
+      expect(attempt.storefrontOrder?.issues[0]?.code).toBe('PAYMENT_SHIPPING_MISMATCH');
+      expect(attempt.state.orders).toHaveLength(1);
+    }
+    const dpd = yield* applyParcelCommand(
+      disabled.state,
+      guestOrder({ dryRun: true, paymentMethod: 'ONLINE_GATEWAY', shippingMethod: 'DPD' }),
+    );
+    expect(dpd.storefrontOrder?.outcome).toBe('VALID');
+    const enabled = yield* applyParcelCommand(disabled.state, configureCardServices(true));
+    const allowed = yield* applyParcelCommand(enabled.state, start);
+    expect(allowed.storefrontOrder?.outcome).toBe('PAYMENT_STARTED');
+    const paid = yield* applyParcelCommand(disabled.state, {
+      _tag: 'RecordStorefrontPayment',
+      orderId,
+      outcome: 'PAID',
+      provider: 'COMGATE',
+      providerRef: 'CG-policy-1',
+    });
+    expect(paid.storefrontOrder?.paymentStatus).toBe('PAID');
+  }),
+);
+
 it.effect('an e-shop refuses a shipping or payment it does not offer', () =>
   Effect.gen(function* unofferedMethods() {
     const state = yield* seeded;
