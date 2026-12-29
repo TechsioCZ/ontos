@@ -24,12 +24,15 @@ const command = Command.make(
       if (check) {
         const current = yield* fs.readFileString(output);
         if (current !== css) {
-          yield* new ThemeContractInvalid({ message: "Run theme:generate", reason: "stale" });
+          return yield* new ThemeContractInvalid({
+            message: "Run theme:generate",
+            reason: "stale",
+          });
         }
       } else {
         yield* fs.writeFileString(output, css);
       }
-      yield* Console.log(
+      return yield* Console.log(
         `N1 canonical theme ${check ? "matches" : "generated"} (${count} tokens).`,
       );
     }),

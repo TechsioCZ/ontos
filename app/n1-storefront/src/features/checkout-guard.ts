@@ -162,9 +162,9 @@ export const saveCheckoutGuard = (input: CheckoutGuard, storage?: CheckoutGuardS
       try: () => store.getItem(key),
     });
     if (existing !== null) {
-      yield* new CheckoutGuardFailure({ reason: "exists" });
+      return yield* new CheckoutGuardFailure({ reason: "exists" });
     }
-    yield* writeCheckoutGuard(store, guard);
+    return yield* writeCheckoutGuard(store, guard);
   });
 
 /** Call inside the same lock after confirmation and clearing the submitted cart. */
@@ -189,15 +189,15 @@ export const removeCheckoutGuard = (input: CheckoutGuard, storage?: CheckoutGuar
     const store = yield* resolveStorage(storage);
     const current = yield* readCheckoutGuard(expected.scope, store);
     if (current === null) {
-      return;
+      return yield* Effect.void;
     }
     if (
       current.clientRequestId !== expected.clientRequestId ||
       !sameCheckoutLines(current.lines, expected.lines)
     ) {
-      yield* new CheckoutGuardFailure({ reason: "exists" });
+      return yield* new CheckoutGuardFailure({ reason: "exists" });
     }
-    yield* Effect.try({
+    return yield* Effect.try({
       catch: () => new CheckoutGuardFailure({ reason: "storage" }),
       try: () => store.removeItem(checkoutGuardKey(expected.scope)),
     });

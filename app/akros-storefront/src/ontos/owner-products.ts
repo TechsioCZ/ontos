@@ -90,11 +90,14 @@ export interface OwnerProductQuery extends Pick<
 const invalid = () => new OntosError("Invalid Catalog product answer", 502, "invalid_product");
 export const ownerReadFailure = (cause: unknown) =>
   isOperationError(cause) || OntosError.is(cause) ? cause : invalid();
-export const requireRetail = Effect.fnUntraced(function* retail() {
-  if ((yield* Effect.tryPromise({ catch: ownerReadFailure, try: requestChannel })) !== "B2C") {
-    yield* Effect.fail(new OntosError("Public product reads require B2C", 403, "wrong_channel"));
-  }
-});
+export const requireRetail = () =>
+  Effect.tryPromise({ catch: ownerReadFailure, try: requestChannel }).pipe(
+    Effect.filterOrFail(
+      (channel) => channel === "B2C",
+      () => new OntosError("Public product reads require B2C", 403, "wrong_channel"),
+    ),
+    Effect.asVoid,
+  );
 export const ownerReadOperation = (options: OperationOptions, signal: AbortSignal) => ({
   operation: options.operation,
   signal: options.signal === undefined ? signal : AbortSignal.any([signal, options.signal]),
