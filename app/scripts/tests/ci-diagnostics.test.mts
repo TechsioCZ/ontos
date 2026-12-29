@@ -242,13 +242,36 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
       ['root', 'playwright-core'],
     ] as const) {
       const probe = `import { appendFileSync } from 'node:fs';
+      import { runInNewContext } from 'node:vm';
       const record = (event) => appendFileSync(process.env.RUNNER_TEMP + '/events', event + '\\n');
       export const chromium = { launch: async () => {
         if (process.env.MISSING_LIBRARY) throw new Error(process.env.MISSING_LIBRARY + ': cannot open shared object file');
         record('launch ${name}');
         return {
-          close: async () => record('close'),
-          newPage: async () => ({ screenshot: async () => { record('paint'); return Buffer.from('png'); }, setContent: async () => {} }),
+          close: async () => {
+            record('close');
+            if (process.env.CLOSE_FAILED) throw new Error('Failed to close Chromium');
+          },
+          newPage: async () => ({
+            setContent: async () => record('loaded'),
+            waitForFunction: async (predicate) => {
+              let painted = false;
+              const ready = runInNewContext('(' + predicate + ')', {
+                performance: { getEntriesByName: (name, type) =>
+                  painted && name === 'first-contentful-paint' && type === 'paint' ? [{}] : [] },
+              });
+              if (ready()) throw new Error('Accepted an unpainted page');
+              await new Promise((resolve) => setImmediate(resolve));
+              painted = !process.env.NO_PAINT;
+              if (!ready()) throw new Error('No contentful paint');
+              record('painted');
+            },
+            screenshot: async () => {
+              record('capture');
+              if (process.env.CAPTURE_FAILED) throw new Error('Unable to capture screenshot');
+              return Buffer.from('png');
+            },
+          }),
           version: () => 'fixture',
         };
       } };`;
@@ -300,11 +323,34 @@ it.effect('proves the pinned Chromium on the runner itself, without the apt mirr
     try {
       const ready = setup();
       expect(ready.status, ready.output).toBe(0);
-      expect(ready.steps).toEqual([download, 'launch @playwright/test', 'paint', 'close']);
+      expect(ready.steps).toEqual([download, 'launch @playwright/test', 'loaded', 'painted', 'capture', 'close']);
 
       const n1 = setup({}, ['playwright-core']);
       expect(n1.status, n1.output).toBe(0);
-      expect(n1.steps).toEqual(['root: playwright-core install chromium', 'launch playwright-core', 'paint', 'close']);
+      expect(n1.steps).toEqual([
+        'root: playwright-core install chromium',
+        'launch playwright-core',
+        'loaded',
+        'painted',
+        'capture',
+        'close',
+      ]);
+
+      const noFrame = setup({ NO_PAINT: '1' });
+      expect(noFrame.status, noFrame.output).toBe(1);
+      expect(noFrame.output).toContain('No contentful paint');
+      expect(noFrame.steps).toEqual([download, 'launch @playwright/test', 'loaded', 'close']);
+
+      const captureFailed = setup({ CAPTURE_FAILED: '1' });
+      expect(captureFailed.status, captureFailed.output).toBe(1);
+      expect(captureFailed.output).toContain('Unable to capture screenshot');
+      expect(captureFailed.steps).toEqual(ready.steps);
+
+      const bothFailed = setup({ CAPTURE_FAILED: '1', CLOSE_FAILED: '1' });
+      expect(bothFailed.status, bothFailed.output).toBe(1);
+      expect(bothFailed.output).toContain('Unable to capture screenshot');
+      expect(bothFailed.output).toContain('Failed to close Chromium');
+      expect(bothFailed.steps).toEqual(ready.steps);
 
       const failedDownload = setup({ DOWNLOAD_STATUS: '23' });
       expect(failedDownload.status, failedDownload.output).toBe(23);

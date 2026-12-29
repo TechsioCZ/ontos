@@ -50,9 +50,18 @@ start_phase launch
 "${in_package[@]}" node --input-type=module --eval '
   const { chromium } = await import(process.argv[1]);
   const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
-  await page.setContent("<p>Příliš žluťoučký kôň 😀</p>");
-  const image = await page.screenshot();
-  console.log(`Chromium ${browser.version()} painted ${image.length} bytes`);
-  await browser.close();
+  try {
+    const page = await browser.newPage();
+    await page.setContent("<p>Příliš žluťoučký kôň 😀</p>");
+    // The load event and font readiness can both precede the first rendered frame.
+    await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint", "paint").length > 0);
+    const image = await page.screenshot();
+    console.log(`Chromium ${browser.version()} painted ${image.length} bytes`);
+  } catch (error) {
+    // Report the probe failure even if closing a broken browser also fails.
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
 ' "$module" 2>&1 | tee "$log/launch.log"
