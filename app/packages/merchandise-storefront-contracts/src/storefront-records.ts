@@ -4,6 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
+import { AkrosParcelSettingsSchema, AkrosPickupLocationsSchema } from './domain/akros-shipping.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
@@ -122,10 +123,12 @@ export const StorefrontOrderStatusLookupSchema = Schema.Struct({
 /** The payment lookup of one storefront order by its order number, for the verified gateway notify. */
 export const StorefrontPaymentOrderLookupSchema = Schema.Struct({
   orderNumber: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  /** Select the registered transaction behind this notification, not a more recent retry. */
+  providerRef: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{1,64}$/u))),
 });
 export type StorefrontPaymentOrderLookup = typeof StorefrontPaymentOrderLookupSchema.Type;
 
-/** What a verified gateway notify needs of one order: its amount, currency and current payment attempt. */
+/** What a verified gateway notify needs of one order: its amount, currency and requested payment attempt. */
 export const StorefrontPaymentOrderSchema = Schema.Struct({
   currency: MarketCurrencySchema,
   id: OrderIdReferenceSchema,
@@ -203,10 +206,16 @@ export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
 /** The checkout options of the storefront's company: shipping methods and prices, payment and tracking. */
 export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   paymentAvailable: Schema.Boolean,
   paymentMethods: StorefrontPaymentMethodOptionSchema.pipe(Schema.Array, Schema.optionalKey),
   shippingMethods: Schema.Array(
-    Schema.Struct({ id: ShippingMethodSchema, priceMinor: MinorAmountSchema, title: Schema.String }),
+    Schema.Struct({
+      id: ShippingMethodSchema,
+      pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
+      priceMinor: MinorAmountSchema,
+      title: Schema.String,
+    }),
   ),
 });
 

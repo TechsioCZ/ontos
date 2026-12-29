@@ -20,6 +20,7 @@
  * A parent host must hand these environment additions to the owner processes; setting this child's environment
  * cannot reconfigure an already running owner. This script does not claim an end-to-end owner smoke passed.
  */
+import { buyerVatImportAuthority } from '../../verticals/tax/src/services/buyer-vat-status-source-authority.ts';
 import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import type { ConfigProvider } from 'effect';
 import { Config, Console, DateTime, Effect, FileSystem, Layer, Match, Option, Redacted, Result, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
@@ -109,6 +111,17 @@ export const SYMMY_DEMO_GROUPS_SOURCE_ROUTE = '5a6fb39a-c26e-4186-9dc2-5e410210d
 export const SYMMY_DEMO_MEMBERSHIP_POLICY_ID = 'akros-symmy-memberships';
 const issuer = 'symmy-akros';
 const namespace = 'akros-erp';
+
+/** Report only the decision. Never emit the configuration, change source or infer a handover from enrollment. */
+export const symmyDemoBuyerVatAuthority = (now: DateTime.Utc, provider: ConfigProvider.ConfigProvider) =>
+  buyerVatImportAuthority(
+    SYMMY_DEMO_CUSTOMER_TENANT,
+    { issuerId: issuer, routeId: SYMMY_DEMO_CUSTOMERS_ROUTE, sourceNamespace: namespace },
+    now,
+  )
+    .parse(provider)
+    .pipe(Effect.match({ onFailure: () => 'unavailable' as const, onSuccess: ({ state }) => state }));
+
 /**
  * The source of the AKROS group memberships: the namespace reserved for ERP memberships (`erp-membership-v1:`), whose
  * orders the Symmy ledger issues, for the customers of `akros-erp`. Symmy's public membership body names a customer by

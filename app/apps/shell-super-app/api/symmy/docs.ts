@@ -194,14 +194,17 @@ AKROS checkout records buyer-supplied company details in \`billingCompany\` when
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
 checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
-\`payment\` is the storefront payment snapshot when selected: \`method\`, \`label\` and \`priceMinor\` (the payment fee,
-zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or \`CANCELLED\`). \`shipping.method\` and
+\`shipTogether\` is the AKROS buyer's complete-delivery instruction: true requires a single delivery, false permits a split.
+Do not infer it from \`note\` or add a second shipping fee. Older orders may omit the instruction.
+\`payment\` is the storefront payment snapshot when selected: \`method\`, \`label\` and \`priceMinor\` (the actual payment fee,
+including any applicable cash-on-delivery surcharge) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or \`CANCELLED\`). \`shipping.method\` and
 \`payment.method\` are text codes; \`shipping.label\` and \`payment.label\` are their display text frozen when the order
 was placed. AKROS offers these carriers and payment methods at checkout (the owner refuses any other pairing with
 \`PAYMENT_SHIPPING_MISMATCH\`):
 
 - Carriers: \`PPL\`, \`DPD\` and \`TOPTRANS\` deliver to the address; ABRA orders the pickup from the exported text.
-  \`OSOBNI_ODBER\` is personal pickup at the AKROS store. Zásilkovna (\`ZASILKOVNA\`) is not used and is never offered;
+  \`OSOBNI_ODBER\` is personal pickup; \`shipping.pickupBranch\` identifies the selected store (001 Praha, 011 Ostrava, 006 Údlice).
+  Zásilkovna (\`ZASILKOVNA\`) is not used and is never offered;
   \`CESKA_POSTA\` and \`ZASILKOVNA\` appear only on older orders and stay readable and exportable.
 - \`BANK_TRANSFER_ADVANCE\`: invoice paid to a bank account (bank transfer in advance); with every offered shipping.
 - \`CASH_ON_DELIVERY\`: cash on delivery (dobírka); the carrier collects the money when it delivers, so only with

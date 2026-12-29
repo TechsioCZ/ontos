@@ -67,6 +67,17 @@ describe("cart XLSX export and import", () => {
     });
   });
 
+  it("preserves numeric SKU digits, decimal sales units and sparse row numbers", () => {
+    const read = readCartXlsx(
+      workbook(
+        '<row r="7"><c r="A7"><v>00012345678901234567</v></c><c r="B7"><v>1.25</v></c></row>',
+      ),
+    );
+    expect(read.kind === "read" && parseCartRecords(read.records).rows).toStrictEqual([
+      { code: "00012345678901234567", quantity: 1.25, row: 7 },
+    ]);
+  });
+
   it("keeps formula-looking text as text, in the export and on import", () => {
     const bytes = toXlsx([{ name: "=HYPERLINK(1)", quantity: 2, sku: "-X", unit: "@ks" }], header);
     const sheet = strFromU8(unzipSync(bytes)["xl/worksheets/sheet1.xml"]);

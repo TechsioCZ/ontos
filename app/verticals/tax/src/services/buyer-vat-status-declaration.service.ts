@@ -19,7 +19,7 @@ import type {
   BuyerVatStatusIntent,
   BuyerVatStatusRevision,
 } from '../domain/buyer-vat-status-timeline.ts';
-import { buyerVatStatusSourceHandovers } from './buyer-vat-status-source-authority.ts';
+import { buyerVatImportAuthority, buyerVatStatusSourceHandovers } from './buyer-vat-status-source-authority.ts';
 import { taxMeaningFingerprint } from './tax-governance-fingerprint.ts';
 import {
   conflict,
@@ -218,15 +218,9 @@ const buyerVatImportRefusal = Effect.fn('Tax.buyerVatImportRefusal')(function* c
   payload: ImportBuyerVatStatusPayload,
   input: GovernedInvocation,
 ) {
-  const handovers = yield* buyerVatStatusSourceHandovers(input.tenantId);
   const now = DateTime.makeUnsafe(input.operationTime);
-  const active = handovers.findLast(({ since }) => DateTime.isLessThanOrEqualTo(since, now));
-  if (
-    active?.source !== 'ERP_VIA_SYMMY' ||
-    active.issuerId !== payload.issuerId ||
-    active.sourceNamespace !== payload.sourceNamespace ||
-    active.routeId !== payload.routeId
-  ) {
+  const active = yield* buyerVatImportAuthority(input.tenantId, payload, now).pipe(Effect.mapError(unavailable));
+  if (active.state !== 'ready') {
     return 'SOURCE_NOT_AUTHORITATIVE';
   }
   if (DateTime.isLessThan(payload.observedAt, active.since) || DateTime.isGreaterThan(payload.observedAt, now)) {

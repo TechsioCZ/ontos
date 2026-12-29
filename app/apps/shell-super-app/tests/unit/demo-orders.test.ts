@@ -341,6 +341,18 @@ it('for every net-first order, CZK and EUR, with and without shipping, the expor
   }
 });
 
+it('exports both complete-delivery choices independently of technical notes, without rewriting older orders', () => {
+  const note = 'Otvor Ø 10 mm\nPřibalit dvě matice.';
+  for (const shipTogether of [true, false]) {
+    const order = mapSymmyDemoOrder(decodeOrder({ ...stored, note, shipTogether }));
+    const encoded = Schema.encodeSync(SymmyDemoOrderSchema)(order);
+    assert.equal(encoded.shipTogether, shipTogether);
+    assert.equal(encoded.note, note);
+    assert.equal(encoded.totalMinor, stored.totalMinor);
+  }
+  assert.equal('shipTogether' in mapSymmyDemoOrder(decodeOrder(stored)), false);
+});
+
 it('does not infer billing company data from a legacy note', () => {
   const note = 'Firma s.r.o.; IČ: 01234567; DIČ: CZ01234567';
   const order = mapSymmyDemoOrder(decodeOrder({ ...stored, note }));

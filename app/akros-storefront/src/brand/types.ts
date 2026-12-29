@@ -93,6 +93,7 @@ export interface Brand {
 export interface ClientBrand {
   contact: { email: string; phone?: { display: string; href: string } };
   copyright: string;
+  id: BrandId;
   logo: Brand["logo"];
   name: string;
   pickupLocations: readonly PickupLocation[];

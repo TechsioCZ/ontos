@@ -1,3 +1,4 @@
+import { POST as apply } from "@/app/api/ontos/account/company-request/route";
 import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import { nextRequest } from "../support/next-request";
 import { serveHttp } from "../support/http";
@@ -286,6 +287,119 @@ it("reads only the current company’s active colleagues, never a selector in th
     expect(paths.some((path) => path.includes(other))).toBe(false);
   } finally {
     await context.close();
+    await network.close();
+  }
+});
+
+const companyPath = "/api/ontos/account/company-request";
+const application = {
+  company: "Test s.r.o.",
+  email: "test@example.test",
+  ico: "01234567",
+  name: "Test",
+  requestId: crypto.randomUUID(),
+};
+const submit = async (extra = {}, domain = host, origin = `https://${domain}`, query = "") => {
+  const context = nextRequest(`https://${domain}${companyPath}${query}`, {
+    body: JSON.stringify({ ...application, ...extra }),
+    headers: { "content-type": "application/json", host: domain, origin },
+    method: "POST",
+  });
+  try {
+    return await context.run(() => apply(context.request));
+  } finally {
+    await context.close();
+  }
+};
+it("opens only the dedicated company POST for manual review", async () => {
+  const page = await run("/cs/prihlaseni");
+  const html = await page.text();
+  expect(html).toContain(`action="${companyPath}"`);
+  expect(html).toContain("Přístup zatím nebyl udělen");
+  await expect(run(companyPath)).resolves.toHaveProperty("status", 401);
+  await Promise.all(
+    [companyPath, "/api/ontos/inquiries", `${companyPath}/extra`].map(async (endpoint) => {
+      const context = nextRequest(`https://${host}${endpoint}`, {
+        headers: { host },
+        method: "POST",
+      });
+      try {
+        await expect(context.run(() => proxy(context.request))).resolves.toHaveProperty(
+          "status",
+          endpoint === companyPath ? 200 : 401,
+        );
+      } finally {
+        await context.close();
+      }
+    }),
+  );
+  await expect(submit({}, "retail.test")).resolves.toHaveProperty("status", 404);
+  await expect(submit({}, host, "https://foreign.test")).resolves.toHaveProperty("status", 403);
+  await expect(submit({}, host, "")).resolves.toHaveProperty("status", 403);
+  await expect(submit({}, host, undefined, "?accountId=x")).resolves.toHaveProperty("status", 400);
+  await expect(submit({ company: "x".repeat(101_000) })).resolves.toHaveProperty("status", 413);
+  await Promise.all(
+    [
+      { productId: "x" },
+      { kind: "CONTACT" },
+      { action: "grant" },
+      { counterpartyId: "x" },
+      { ico: "123" },
+      { email: "x" },
+      { company: " " },
+      { name: "x\nFirma: y" },
+      { requestId: "x" },
+    ].map(async (extra) => {
+      const response = await submit(extra);
+      expect(response.status).toBe(400);
+    }),
+  );
+});
+it("sends only a B2B guest CONTACT and confirms a matching Work receipt on retries", async () => {
+  const calls: unknown[] = [];
+  const network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname === TOKEN_PATH) {
+      return tokenAnswer();
+    }
+    calls.push([
+      new URL(request.url).pathname,
+      request.headers.get("ontos-channel"),
+      request.headers.get("ontos-customer-session"),
+      await request.json(),
+    ]);
+    return Response.json({
+      requestId: calls.length === 1 ? crypto.randomUUID() : application.requestId,
+      taskId: calls.length === 2 ? "" : "task",
+    });
+  });
+  try {
+    rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+    await expect(submit()).resolves.toHaveProperty("status", 503);
+    await expect(submit()).resolves.toHaveProperty("status", 503);
+    const confirmed = await submit();
+    expect(await confirmed.json()).toEqual({ submitted: true });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual([
+      expect.stringMatching(/\/inquiries$/u),
+      "B2B",
+      null,
+      {
+        description: expect.stringContaining(application.company),
+        inquiry: {
+          email: application.email,
+          kind: "CONTACT",
+          message: expect.stringContaining(application.ico),
+          name: application.name,
+          requestId: application.requestId,
+          subject: expect.stringContaining("B2B"),
+        },
+        title: expect.stringContaining(application.ico),
+      },
+    ]);
+    expect(calls[2]).toEqual(calls[0]);
+  } finally {
     await network.close();
   }
 });

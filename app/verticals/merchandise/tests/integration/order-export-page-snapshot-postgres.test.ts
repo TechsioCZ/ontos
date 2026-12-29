@@ -10,7 +10,13 @@ import { RecordsViewSchema } from '../../shared/apis/records.ts';
 import { DemoOrderExportRequestSchema } from '../../shared/apis/demo-order-export.ts';
 import type { OrderStatus } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseRelations, orders } from '../../src/database/schema.ts';
-import { orderExportPage, orderPage, storefrontProducts } from '../../src/services/merchandise-queries.ts';
+import {
+  orderExportPage,
+  orderPage,
+  storefrontCustomerOrders,
+  storefrontPaymentOrder,
+  storefrontProducts,
+} from '../../src/services/merchandise-queries.ts';
 import { lockHeadForWrite, replaceSnapshot, whereScope } from '../../src/services/merchandise-store.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
 import { at, catalogInput, catalogState, decodeState, withMerchandise } from './support/merchandise-database.ts';
@@ -339,6 +345,46 @@ const insertExportOrder = (fixture: MerchandiseFixture, added: ReturnType<typeof
     });
   });
 
+it.live('a verified notification reads only its registered transaction on the same order', () => {
+  const orderNumber = 'OBJ-2026-0255';
+  const payment = {
+    label: 'Kartou',
+    method: 'ONLINE_GATEWAY',
+    priceMinor: 0,
+    provider: 'COMGATE',
+    providerRef: 'CG-2',
+    status: 'PENDING',
+  };
+  const attempts = [
+    { currency: 'CZK', providerRef: 'CG-1', status: 'FAILED', totalMinor: 2420 },
+    { currency: 'CZK', providerRef: 'CG-2', status: 'PENDING', totalMinor: 2420 },
+    { currency: 'EUR', providerRef: 'CG-other', status: 'FAILED', totalMinor: 2420 },
+  ];
+  const state = decodeState({
+    movements: [],
+    orders: [{ ...document('gateway-retry', orderNumber), comgateAttempts: attempts, payment }],
+    products: [],
+  });
+  return withMerchandise(state, ({ db, scope }) =>
+    Effect.gen(function* transactionLookup() {
+      const original = yield* storefrontPaymentOrder(db, scope, { orderNumber, providerRef: 'CG-1' });
+      expect(original).toEqual({
+        currency: 'CZK',
+        id: 'gateway-retry',
+        number: orderNumber,
+        payment: { provider: 'COMGATE', providerRef: 'CG-1', status: 'FAILED' },
+        totalMinor: 2420,
+      });
+      expect(yield* storefrontPaymentOrder(db, scope, { orderNumber })).toMatchObject({
+        payment: { providerRef: 'CG-2' },
+      });
+      for (const providerRef of ['CG-other', 'CG-missing']) {
+        expect(yield* storefrontPaymentOrder(db, scope, { orderNumber, providerRef })).toBeNull();
+      }
+    }),
+  );
+});
+
 it.live('an unconfirmed gateway order is absent from every export page, count, detail and ERP wait list', () => {
   const card = { label: 'Kartou', method: 'ONLINE_GATEWAY', priceMinor: 0, provider: 'COMGATE', providerRef: 'CG-42' };
   const paid = { ...card, status: 'PAID', updatedAt: '2026-10-19T09:00:00.000Z' };
@@ -466,3 +512,43 @@ it.live('an export page read while an order is added neither skips nor repeats a
     }),
   ),
 );
+
+it.live('only staff see the accounting handoff; cancelled late payments never appear in a new export', () => {
+  const state = decodeState({
+    movements: [],
+    orders: [
+      {
+        ...document('gateway-cancelled', 'OBJ-2026-0256', 'CANCELLED'),
+        comgateAttempts: [
+          { currency: 'CZK', paidAfterCancellationAt: at, providerRef: 'CG-1', status: 'PAID', totalMinor: 2420 },
+          { currency: 'CZK', providerRef: 'CG-2', status: 'PENDING', totalMinor: 2420 },
+        ],
+        customerAccountId: 'customer-1',
+        payment: {
+          label: 'Kartou',
+          method: 'ONLINE_GATEWAY',
+          priceMinor: 0,
+          provider: 'COMGATE',
+          providerRef: 'CG-2',
+          status: 'PENDING',
+        },
+      },
+    ],
+    products: [],
+  });
+  return withMerchandise(state, ({ db, scope }) =>
+    Effect.gen(function* cancelledPayment() {
+      const staff = yield* orderPage(db, scope, view({ orderStatus: 'CANCELLED' }));
+      expect(staff.orders).toHaveLength(1);
+      expect(staff.orders[0]?.paymentsAfterCancellation).toEqual([
+        { currency: 'CZK', paidAt: DateTime.makeUnsafe(at), providerRef: 'CG-1', totalMinor: 2420 },
+      ]);
+      expect(staff.orders[0]).not.toHaveProperty('comgateAttempts');
+      const customer = yield* storefrontCustomerOrders(db, scope, { customerAccountId: 'customer-1' });
+      expect(customer.orders).toHaveLength(1);
+      expect(customer.orders[0]).not.toHaveProperty('paymentsAfterCancellation');
+      expect(customer.orders[0]).not.toHaveProperty('comgateAttempts');
+      expect(yield* exportSummary(db, scope, { orderId: 'gateway-cancelled' })).toEqual({ ids: [], total: 0 });
+    }),
+  );
+});

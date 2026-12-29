@@ -1,3 +1,4 @@
+import { AkrosPickupBranchSchema } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
 import {
   OrderCutSnapshotSchema,
@@ -122,6 +123,7 @@ const customerOrder = Schema.Struct({
     Schema.Struct({
       label: Schema.String,
       method: Schema.String,
+      pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
       priceMinor: Schema.Number,
       vatRate: Schema.Number,
     }),

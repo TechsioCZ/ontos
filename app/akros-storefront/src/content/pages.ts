@@ -5,6 +5,8 @@ import type { PerLocale } from "@/brand/types";
 export const shippingCopy: PerLocale<{
   /** Shown only while the card gateway is offered. */
   cardText: string;
+  codFee: (fee: string) => string;
+  freeFrom: (total: string, cod: boolean) => string;
   methodsHeading: string;
   noMethods: string;
   noPayment: string;
@@ -14,6 +16,9 @@ export const shippingCopy: PerLocale<{
 }> = {
   cs: {
     cardText: "Platba kartou probíhá v platební bráně; platební údaje zadáte až tam.",
+    codFee: (fee) => `Dobírka: ${fee}`,
+    freeFrom: (total, cod) =>
+      `${cod ? "Doprava i dobírka" : "Doprava"} zdarma při hodnotě zboží po slevách včetně DPH alespoň ${total}.`,
     methodsHeading: "Způsoby dopravy",
     noMethods: "Žádný způsob dopravy není dostupný.",
     noPayment: "Žádný způsob platby není dostupný.",
@@ -22,6 +27,9 @@ export const shippingCopy: PerLocale<{
   },
   en: {
     cardText: "Card payment takes place in the payment gateway; enter payment details there.",
+    codFee: (fee) => `Cash on delivery: ${fee}`,
+    freeFrom: (total, cod) =>
+      `Free delivery${cod ? " and free cash on delivery" : ""} when the goods total at least ${total} after discounts, including VAT.`,
     methodsHeading: "Delivery methods",
     noMethods: "No delivery method is available.",
     noPayment: "No payment method is available.",
@@ -30,6 +38,9 @@ export const shippingCopy: PerLocale<{
   },
   sk: {
     cardText: "Platba kartou prebieha v platobnej bráne; platobné údaje zadáte až tam.",
+    codFee: (fee) => `Dobierka: ${fee}`,
+    freeFrom: (total, cod) =>
+      `${cod ? "Doprava aj dobierka" : "Doprava"} zdarma pri hodnote tovaru po zľavách vrátane DPH aspoň ${total}.`,
     methodsHeading: "Spôsoby dopravy",
     noMethods: "Žiadny spôsob dopravy nie je dostupný.",
     noPayment: "Žiadny spôsob platby nie je dostupný.",

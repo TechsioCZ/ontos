@@ -382,7 +382,7 @@ export const sk: Dictionary = {
     },
     availability: availabilityLabel,
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku`,
+      `${available} ${unit} na sklade, ${missing} ${unit} na objednávku. Cena sa môže zmeniť do odoslania objednávky.`,
     backToShop: "Späť do obchodu",
     chooseDelivery: "Vybrať dopravu a platbu",
     decrementQuantityOf: (label: string) => `Znížiť množstvo: ${label}`,
@@ -566,6 +566,8 @@ export const sk: Dictionary = {
       company: "Firma (nepovinné)",
       companyId: "IČO (nepovinné)",
       companyIdValue: (value: string) => `IČO: ${value}`,
+      cuttingHelp:
+        "Uveďte počet a dĺžku dielov. Požiadavka nemení cenu objednávky. Všetky poznámky vrátane označenia položiek môžu mať spolu najviac 1 000 znakov.",
       deliveryAddress: "Dodacia adresa",
       differentDelivery: "Tovar chcem doručiť na inú adresu, ako je fakturačná",
       edit: "Zmeniť",
@@ -610,9 +612,16 @@ export const sk: Dictionary = {
         "Pri platbe kartou budete presmerovaní do platobnej brány; platobné údaje zadávate len tam.",
       paymentNote: "Zvolený spôsob platby sa uloží k objednávke.",
       paymentTitle: "Platba",
+      pickupBranchLabel: "Pobočka na osobný odber",
+      pickupBranchNote:
+        "Pri presune tovaru z inej pobočky môže príprava trvať o 1–2 dni dlhšie. Počkajte na výzvu na vyzdvihnutie. Na pobočke môžete zaplatiť v hotovosti alebo kartou na termináli.",
       pickupLocations: "Osobný odber je možný v týchto predajniach:",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       retry: retryLabel,
+      shipTogether: "Odoslať objednávku naraz",
+      shipTogetherNote:
+        "Ak zrušíte začiarknutie, AKROS môže objednávku rozdeliť bez ďalšieho súhlasu. Prípadné ďalšie dopravné s vami dohodneme individuálne.",
+      splitAllowed: "Čiastočné dodanie povolené",
       title: "Doprava",
     },
     demoNotice:
@@ -624,6 +633,8 @@ export const sk: Dictionary = {
         CONFIRMED: "Objednávka sa spracováva",
         DELIVERED: "Objednávka dokončená",
         ORDER_CREATED: "Potvrdenie prijatia objednávky",
+        PAYMENT_CONFIRMED: "Platba potvrdená",
+        PAYMENT_PENDING: "Čakáme na platbu",
         SHIPPED: "Odovzdané dopravcovi",
       },
       loading: "Overujem odoslanie potvrdzujúceho e-mailu…",
@@ -845,6 +856,7 @@ export const sk: Dictionary = {
       note: (max: number) => `Poznámka môže mať najviac ${max} znakov.`,
       paymentRequired: "Vyberte spôsob platby z ponuky OntOS.",
       phone: "Zadajte platné telefónne číslo.",
+      pickupBranchRequired: "Vyberte pobočku na osobný odber.",
       postalCode: (example: string) =>
         example === "" ? "Zadajte platné PSČ." : `Zadajte PSČ v tvare ${example}.`,
       required: "Vyplňte toto pole.",

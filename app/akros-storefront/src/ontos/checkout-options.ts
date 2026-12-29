@@ -1,3 +1,7 @@
+import {
+  AkrosParcelSettingsSchema,
+  AkrosPickupLocationsSchema,
+} from "@app/merchandise-storefront-contracts/akros-shipping";
 import { Effect, Option, Schema } from "effect";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -12,6 +16,7 @@ import { storefrontRuntime } from "./runtime";
 
 const CheckoutOptions = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
+  parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   paymentAvailable: Schema.Boolean,
   paymentMethods: Schema.mutable(
     Schema.Array(
@@ -28,6 +33,7 @@ const CheckoutOptions = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         id: Schema.String,
+        pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
         title: Schema.String,
       }),
@@ -42,6 +48,18 @@ const decodeCheckoutOptions = Schema.decodeUnknownOption(
     ),
   }),
 );
+
+/** Local gateway configuration may remove a card offer, never restore one the owner withheld. */
+const withOnlineOffer = (
+  checkout: typeof CheckoutOptions.Type,
+  gateway: ReturnType<typeof onlinePaymentGateway>,
+): typeof CheckoutOptions.Type => ({
+  ...checkout,
+  paymentMethods: checkout.paymentMethods.filter(
+    (method) =>
+      method.id !== "ONLINE_GATEWAY" || (gateway !== null && method.shippingMethodIds.length > 0),
+  ),
+});
 
 /** Shipping methods of the request's market: merchandise converts their prices into the market currency. */
 export const readCheckoutOptions = async (
@@ -91,15 +109,10 @@ export const readCheckoutOptions = async (
               throw new Error("OntOS checkout options response is malformed");
             }
             const gateway = onlinePaymentGateway();
-            if (gateway === null || (gateway === "comgate" && !isComgateCurrency(currency))) {
-              return {
-                ...body.checkout,
-                paymentMethods: body.checkout.paymentMethods.filter(
-                  (method) => method.id !== "ONLINE_GATEWAY",
-                ),
-              };
-            }
-            return body.checkout;
+            return withOnlineOffer(
+              body.checkout,
+              gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
+            );
           },
         }),
       ),

@@ -1,3 +1,7 @@
+import { AkrosPickupBranchSchema } from "@app/merchandise-storefront-contracts/akros-shipping";
+import type { AkrosPickupBranch } from "@app/merchandise-storefront-contracts/akros-shipping";
+import { serializeCuttingNotes } from "./cutting-note";
+import type { CuttingNotes } from "./cutting-note";
 import { Schema } from "effect";
 import { hasProperty, isObjectOrArray } from "effect/Predicate";
 import { getCartSubtotal } from "@/features/cart/cart-state";
@@ -10,6 +14,7 @@ export type CheckoutValidationMessages = Dictionary["checkout"]["validation"];
 
 export interface DeliveryMethod {
   id: string;
+  pickupBranches?: readonly { readonly code: AkrosPickupBranch; readonly title: string }[];
   priceMinor: number;
   title: string;
 }
@@ -60,6 +65,7 @@ export interface CheckoutDraft {
   billing: CheckoutAddress;
   company: string;
   companyId: string;
+  cuttingNotes?: CuttingNotes;
   delivery: CheckoutAddress;
   deliveryId: string;
   differentDeliveryAddress: boolean;
@@ -67,8 +73,19 @@ export interface CheckoutDraft {
   /** The shopper's own message to the seller; stored as the order's note. */
   note: string;
   paymentMethodId: string;
+  pickupBranch?: AkrosPickupBranch;
+  shipTogether?: boolean;
   vatId: string;
 }
+
+/** Keep per-line edits local. Review, validation and submission use the same live cart. */
+export const orderDraft = (
+  { cuttingNotes = {}, ...draft }: CheckoutDraft,
+  cart: CartState,
+): CheckoutDraft => ({
+  ...draft,
+  note: serializeCuttingNotes(draft.note, cart.lines, cuttingNotes),
+});
 
 /** The longest note the owner (`PlaceStorefrontOrder.note`) stores. */
 export const ORDER_NOTE_MAX_LENGTH = 1000;
@@ -148,11 +165,29 @@ export const PICKUP_SHIPPING_METHOD = "OSOBNI_ODBER";
 export const isPickupDelivery = (deliveryId: string | undefined): boolean =>
   deliveryId === PICKUP_SHIPPING_METHOD;
 
-export const selectDelivery = (draft: CheckoutDraft, deliveryId: string): CheckoutDraft => {
+export const pickupBranchesOf = (delivery: DeliveryMethod | undefined) =>
+  isPickupDelivery(delivery?.id) ? delivery?.pickupBranches : undefined;
+
+export const selectedBranch = (draft: CheckoutDraft, delivery: DeliveryMethod | undefined) =>
+  pickupBranchesOf(delivery)?.find((branch) => branch.code === draft.pickupBranch);
+
+export const missingPickupBranch = (draft: CheckoutDraft, delivery: DeliveryMethod | undefined) =>
+  pickupBranchesOf(delivery) !== undefined && selectedBranch(draft, delivery) === undefined;
+
+export const selectDelivery = (
+  draft: CheckoutDraft,
+  deliveryId: string,
+  paymentMethods: readonly PaymentMethod[],
+): CheckoutDraft => {
   const next = { ...draft, deliveryId };
   // Personal pickup has no delivery address; switching to it returns the order to the billing address.
   if (isPickupDelivery(deliveryId)) {
     next.differentDeliveryAddress = false;
+  } else {
+    delete next.pickupBranch;
+  }
+  if (!getPayment(next, paymentMethods)) {
+    next.paymentMethodId = "";
   }
   return next;
 };
@@ -167,18 +202,17 @@ export const validateMethods = (
   paymentMethods: readonly PaymentMethod[],
   messages: CheckoutValidationMessages = cs.checkout.validation,
 ) => {
-  const deliveryMissing = !getDelivery(draft, methods);
-  const paymentMissing = !getPayment(draft, paymentMethods);
-  if (deliveryMissing && paymentMissing) {
-    return { deliveryId: messages.deliveryRequired, paymentMethodId: messages.paymentRequired };
+  const delivery = getDelivery(draft, methods);
+  const errors: Partial<Record<"deliveryId" | "paymentMethodId" | "pickupBranch", string>> = {};
+  if (!delivery) {
+    errors.deliveryId = messages.deliveryRequired;
+  } else if (missingPickupBranch(draft, delivery)) {
+    errors.pickupBranch = messages.pickupBranchRequired;
   }
-  if (deliveryMissing) {
-    return { deliveryId: messages.deliveryRequired };
+  if (!getPayment(draft, paymentMethods)) {
+    errors.paymentMethodId = messages.paymentRequired;
   }
-  if (paymentMissing) {
-    return { paymentMethodId: messages.paymentRequired };
-  }
-  return {};
+  return errors;
 };
 
 /** Postal code formats of countries that have one; any other country follows `otherPostalCode`. */
@@ -249,7 +283,7 @@ export const getReachableStep = (
   if (target > 1 && Object.keys(validateMethods(draft, methods, paymentMethods)).length) {
     return 1;
   }
-  if (target > 2 && Object.keys(validateAddresses(draft, countries)).length) {
+  if (target > 2 && Object.keys(validateAddresses(orderDraft(draft, cart), countries)).length) {
     return 2;
   }
   return Math.max(0, Math.min(target, 3));
@@ -289,6 +323,7 @@ export const getCheckoutTotals = (
   };
 };
 
+const isCuttingNotes = Schema.is(Schema.Record(Schema.String, Schema.String));
 const isCheckoutText = Schema.is(Schema.String);
 const isCheckoutFlag = Schema.is(Schema.Boolean);
 const addressKeys = [
@@ -320,6 +355,10 @@ const isCheckoutAddress = Schema.is(checkoutAddressSchema);
 const checkoutDraftSchema = Schema.declare<CheckoutDraft>(
   (value): value is CheckoutDraft =>
     isObjectOrArray(value) &&
+    (!hasProperty(value, "cuttingNotes") || isCuttingNotes(value.cuttingNotes)) &&
+    (!hasProperty(value, "shipTogether") || isCheckoutFlag(value.shipTogether)) &&
+    (!hasProperty(value, "pickupBranch") ||
+      Schema.is(AkrosPickupBranchSchema)(value.pickupBranch)) &&
     draftKeys.every((key) => hasProperty(value, key) && isCheckoutText(value[key])) &&
     hasProperty(value, "differentDeliveryAddress") &&
     isCheckoutFlag(value.differentDeliveryAddress) &&

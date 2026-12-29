@@ -29,6 +29,28 @@ it.layer(NodeServices.layer)((suite) => {
       if (current === undefined) {
         expect.unreachable('No migration defines demo_email.pending_deliveries');
       }
+      const orders = current.sql.slice(
+        current.sql.indexOf('FROM demo_merchandise.orders'),
+        current.sql.indexOf('ORDER BY c.created_at, c.key LIMIT'),
+      );
+      expect(current.sql).toContain('p_akros boolean DEFAULT false');
+      expect(current.sql).toContain("p_storefront_legal_entity_id <> '71000000-0000-4000-8000-000000000024'::uuid");
+      expect(orders).toContain("WHEN payment->>'status' = 'PAID'");
+      expect(orders).toContain("payment->>'provider' IS DISTINCT FROM 'MOCK_HOSTED'");
+      expect(orders).toContain("THEN 'PAYMENT_CONFIRMED'");
+      expect(orders).toContain("payment->>'method' IN ('BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY')");
+      expect(orders).toContain("payment->>'status' IN ('PENDING', 'UNPAID')");
+      expect(orders).toContain("o.document->>'status' IN ('NEW', 'CONFIRMED')");
+      expect(orders).toContain("THEN 'PAYMENT_PENDING'");
+      expect(orders).toContain(
+        "WHERE v_akros AND NOT (o.document ? 'demoCleanup') AND o.document->>'status' <> 'CANCELLED'",
+      );
+      expect(orders).toContain("NOT v_akros OR e.event NOT IN ('SHIPPED', 'DELIVERED', 'CANCELLED')");
+      expect(current.sql).toContain("'akros_payments_since:' || p_storefront_legal_entity_id::text");
+      expect(orders).toContain('o.created_at >= v_payments_since');
+      expect(orders).toContain("payment->>'provider' = 'COMGATE'");
+      expect(orders).toContain("payment->>'providerRef'");
+      expect(orders).toContain("WHERE NOT v_akros AND doc->'file'");
       const lookups = current.sql.match(ledgerLookup) ?? [];
       // Reminders, orders, inquiries, invitations and agenda batches.
       expect(lookups).toHaveLength(5);

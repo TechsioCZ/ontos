@@ -5,6 +5,7 @@ import type { CartLine, CartState } from "./cart-state";
 import {
   CartDealerDiscountSchema,
   CartCutRequestSchema,
+  CartPriceGroupStampSchema,
   createEmptyCart,
   normalizeOrderQuantity,
 } from "./cart-state";
@@ -24,9 +25,12 @@ const storedLineSchema = Schema.Struct({
   dealerDiscount: storedOptional(CartDealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  lengthMm: storedOptional(positiveQuantity),
   minimumQuantity: positiveQuantity,
   name: Schema.String,
+  parcelWeightGrams: storedOptional(positiveQuantity),
   priceExcludingVatMinor: storedOptional(nonNegativePrice),
+  priceGroupStamp: storedOptional(CartPriceGroupStampSchema),
   priceMinor: nonNegativePrice,
   productId: Schema.String,
   quantity: positiveQuantity,

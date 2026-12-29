@@ -1,5 +1,7 @@
 import { activeMarketCatalog } from "../support/active-market-catalog";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
+import { parseStoredCart } from "@/features/cart/cart-storage";
+import { isCartQuote } from "@/ontos/cart-quote";
 import type { CartLine } from "@/features/cart/cart-state";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { quoteCart } from "@/ontos/quote";
@@ -23,6 +25,7 @@ const group = {
   active: true,
   availability: "IN_STOCK",
   id: "p",
+  lengthMm: 2500,
   name: "Vruty",
   slug: "vruty",
   variantRecords: [variant("v", "100084A0040035"), variant("w", "W-1")],
@@ -45,7 +48,7 @@ const solo = {
 const line = (
   productId: string,
   variantId?: string,
-  extra?: Pick<CartLine, "unitWeightKg">,
+  extra?: Pick<CartLine, "lengthMm" | "unitWeightKg" | "parcelWeightGrams">,
 ): CartLine => {
   const snapshot: CartLine = {
     imageAlt: "",
@@ -138,6 +141,46 @@ describe("server cart quote weights", () => {
     const actions = actionsSource.filter((owner) => owner.path === actionPath);
     expect(actions).toHaveLength(1);
     expect(JSON.stringify(actions[0]?.query)).not.toContain("unitWeightKg");
+  });
+
+  it("never admits a browser or display-index weight as a measured shipping weight", async () => {
+    const quote = await context.run(() =>
+      quoteCart({
+        lines: [
+          line("p", "v", { parcelWeightGrams: 1 }),
+          line("s", undefined, { parcelWeightGrams: 2 }),
+        ],
+        version: 3,
+      }),
+    );
+    expect(quote.canCheckout).toBe(true);
+    expect(quote.cart.lines.map(({ unitWeightKg }) => unitWeightKg)).toEqual([0.0034, 0.494]);
+    for (const item of quote.cart.lines) {
+      expect(item).not.toHaveProperty("parcelWeightGrams");
+    }
+  });
+
+  it("replaces forged lengths with the parent length and leaves unknown lengths absent", async () => {
+    const quote = await context.run(() =>
+      quoteCart({
+        lines: [
+          line("p", "v", { lengthMm: 1 }),
+          line("p", "w"),
+          line("s", undefined, { lengthMm: 1 }),
+        ],
+        version: 3,
+      }),
+    );
+    expect(quote.canCheckout).toBe(true);
+    expect(quote.cart.lines.map((item) => item.lengthMm)).toEqual([2500, 2500, undefined]);
+    expect(quote.cart.lines[2]).not.toHaveProperty("lengthMm");
+    expect(isCartQuote(quote)).toBe(true);
+    expect(parseStoredCart(JSON.stringify(quote.cart)).lines[0]?.lengthMm).toBe(2500);
+    for (const lengthMm of [0, -1, Infinity, Number.NaN]) {
+      const cart = { lines: [{ ...line("s"), lengthMm }], version: 3 };
+      expect(isCartQuote({ ...quote, cart })).toBe(false);
+      expect(parseStoredCart(JSON.stringify(cart)).lines[0]?.lengthMm).toBeUndefined();
+    }
   });
 
   it("is stable: a refreshed cart quotes to the same cart (no revalidation loop)", async () => {

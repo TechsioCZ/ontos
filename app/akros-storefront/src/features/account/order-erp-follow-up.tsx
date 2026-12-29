@@ -1,4 +1,5 @@
-import type { Dictionary } from "@/i18n";
+import { Link } from "@techsio/ui-kit/atoms/link";
+import type { orderDocumentCopy } from "./order-document-copy";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 import { orderDocumentHref } from "@/ontos/order-model";
@@ -9,7 +10,11 @@ import type {
 } from "@/ontos/order-model";
 import { AccountPanel } from "./account-content";
 
-type Copy = Dictionary["account"]["orderDetail"];
+type Copy = ReturnType<typeof orderDocumentCopy>;
+type ShipmentCopy = Pick<
+  Copy,
+  "shipmentNumber" | "shipmentShipped" | "shipments" | "shipmentTrack"
+>;
 
 const formatDate = (value: string, locale: string) =>
   new Date(value).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
@@ -35,7 +40,11 @@ const documentFacts = (
     : [copy.erpDocumentVariableSymbol(document.variableSymbol)]),
 ];
 
-const shipmentFacts = (shipment: CustomerOrderShipment, copy: Copy, locale: string): string[] => [
+const shipmentFacts = (
+  shipment: CustomerOrderShipment,
+  copy: ShipmentCopy,
+  locale: string,
+): string[] => [
   ...(shipment.carrier === undefined ? [] : [shipment.carrier]),
   ...(shipment.packageState === undefined ? [] : [shipment.packageState]),
   ...(shipment.shippedAt === undefined
@@ -53,7 +62,7 @@ export const OrderShipments = ({
   locale,
   order,
 }: {
-  copy: Copy;
+  copy: ShipmentCopy;
   locale: string;
   order: Pick<CustomerOrder, "erpState">;
 }) => {
@@ -110,13 +119,18 @@ export const OrderDocument = ({
       </p>
       {facts.length > 0 && <p>{facts.join(" · ")}</p>}
       {document.file !== undefined && (
-        <a
-          className="underline"
-          download={document.file.filename}
-          href={orderDocumentHref(orderId, document)}
-        >
-          {copy.erpDocumentDownload}
-        </a>
+        <div className="flex flex-wrap gap-(--dimension-16)">
+          <Link
+            href={orderDocumentHref(orderId, document, "inline")}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {copy.viewPdf}
+          </Link>
+          <Link download={document.file.filename} href={orderDocumentHref(orderId, document)}>
+            {copy.erpDocumentDownload}
+          </Link>
+        </div>
       )}
     </>
   );

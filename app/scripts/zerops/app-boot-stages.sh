@@ -135,6 +135,12 @@ case "${1:-}" in
       echo '::warning::the new app container boot was not read; the Symmy demo bootstrap stages are unverified'
       exit 0
     fi
+    # Enrollment cannot authorize a tenant-wide VAT handover. The operator must review it separately.
+    if grep -aEq '\[app-host\] stage Symmy AKROS buyer VAT source=(manual|source_mismatch)$' "$out/stages"; then
+      echo '::warning::AKROS buyer VAT imports are not authorized by the configured source. Review the TAX handover before sending vatPayer.'
+    elif grep -aEq '\[app-host\] stage Symmy AKROS buyer VAT source=unavailable$' "$out/stages"; then
+      echo '::warning::AKROS buyer VAT source configuration could not be decoded. TAX cannot accept buyer VAT imports.'
+    fi
     failed="$(grep -aE '\[boot-timing\] stage=host\.symmy-demo[^ ]* .*outcome=(failed|interrupted)' "$out/stages")"
     if [ -n "$failed" ]; then
       printf '%s\n' "$failed"

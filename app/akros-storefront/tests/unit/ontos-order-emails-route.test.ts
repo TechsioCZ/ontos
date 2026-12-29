@@ -84,6 +84,25 @@ describe("order e-mail status route", () => {
     );
   });
 
+  it("keeps payment receipts distinct from order processing", async () => {
+    const events = ["CONFIRMED", "PAYMENT_PENDING", "PAYMENT_CONFIRMED"];
+    dispatcherReply = () =>
+      Response.json({
+        deliveries: events.map((event) => ({ event, status: "SENT" })),
+        orderEmailsSince: "2026-10-01T00:00:00.000Z",
+      });
+    const response = await get("OBJ-2026-0026");
+    expect(await response.json()).toEqual({
+      deliveries: events.map((event) => ({
+        event,
+        eventLabel: null,
+        sentAt: null,
+        status: "SENT",
+      })),
+      enabled: true,
+    });
+  });
+
   it("passes through a skipped receipt without exposing private dispatcher fields", async () => {
     dispatcherReply = () =>
       Response.json({

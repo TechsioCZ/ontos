@@ -6,7 +6,8 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
-import { MOVEMENT_PAGE_LIMIT } from '../../shared/apis/records.ts';
+import { MOVEMENT_PAGE_LIMIT, StoredOrderSchema } from '../../shared/apis/records.ts';
+import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
   CategoryTrail,
   LedgerMovement,
@@ -22,6 +23,7 @@ import type {
   StorefrontCatalogQuerySchema,
   StorefrontOrderStatus,
   StorefrontPaymentOrder,
+  StorefrontPaymentOrderLookup,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import {
   CATEGORY_RESULT_LIMIT,
@@ -1614,9 +1616,13 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
   );
   const total = asked ? (result[0]?.total ?? 0) : undefined;
   const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
-  const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
-    concurrency: 1,
-  }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
+  const decoded = yield* Effect.forEach(
+    rows,
+    (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(Effect.map(staffOrderOf)),
+    {
+      concurrency: 1,
+    },
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
   const answer: StaffOrderPage = { orders: decoded, total };
   return answer;
 });
@@ -1757,7 +1763,7 @@ const storefrontPaymentOrderPayment = (payment: OrderPayment): StorefrontPayment
  * contact, address or lines.
  */
 export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPaymentOrder')(
-  function* storefrontPaymentOrder(db: MerchandiseDb, scope: StoreScope, lookup: { readonly orderNumber: string }) {
+  function* storefrontPaymentOrder(db: MerchandiseDb, scope: StoreScope, lookup: StorefrontPaymentOrderLookup) {
     const rows = yield* query(
       db
         .select({ document: orders.document })
@@ -1776,12 +1782,12 @@ export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPa
     if (row === undefined) {
       return null;
     }
-    const order = yield* decodeOrderDocument(row.document).pipe(
+    const order = yield* Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(
       Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)),
       Effect.mapError(storedRowsFailure),
     );
-    const paymentAttempt = order.payment;
-    if (paymentAttempt?.method !== 'ONLINE_GATEWAY') {
+    const paymentAttempt = notificationPayment(order, lookup.providerRef);
+    if (paymentAttempt === null) {
       return null;
     }
     return {

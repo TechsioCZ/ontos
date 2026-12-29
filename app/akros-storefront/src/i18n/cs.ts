@@ -380,7 +380,7 @@ export const cs = {
     },
     availability: "Dostupnost",
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} skladem, ${missing} ${unit} na objednání`,
+      `${available} ${unit} skladem, ${missing} ${unit} na objednání. Cena se může změnit do odeslání objednávky.`,
     backToShop: "Zpět do obchodu",
     chooseDelivery: "Vybrat dopravu a platbu",
     decrementQuantityOf: (label: string) => `Snížit množství: ${label}`,
@@ -565,6 +565,8 @@ export const cs = {
       company: "Firma (volitelné)",
       companyId: "IČ (volitelné)",
       companyIdValue: (value: string) => `IČ: ${value}`,
+      cuttingHelp:
+        "Uveďte počet a délku dílů. Požadavek nemění cenu objednávky. Všechny poznámky včetně označení položek mohou mít dohromady nejvýše 1 000 znaků.",
       deliveryAddress: "Dodací adresa",
       differentDelivery: "Zboží chci doručit na jinou adresu než fakturační",
       edit: "Změnit",
@@ -609,9 +611,16 @@ export const cs = {
         "U platby kartou budete přesměrováni do platební brány; platební údaje zadáváte pouze tam.",
       paymentNote: "Zvolený způsob platby se uloží k objednávce.",
       paymentTitle: "Platba",
+      pickupBranchLabel: "Pobočka pro osobní odběr",
+      pickupBranchNote:
+        "Při přesunu zboží z jiné pobočky může příprava trvat o 1–2 dny déle. Vyčkejte na výzvu k vyzvednutí. Na pobočce můžete zaplatit hotově nebo kartou na terminálu.",
       pickupLocations: "Osobní odběr je možný v těchto prodejnách:",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       retry: retryLabel,
+      shipTogether: "Odeslat objednávku najednou",
+      shipTogetherNote:
+        "Po zrušení zaškrtnutí může AKROS objednávku rozdělit bez dalšího souhlasu. Případné další dopravné s vámi dohodneme individuálně.",
+      splitAllowed: "Částečné dodání povoleno",
       title: "Doprava",
     },
     demoNotice:
@@ -623,6 +632,8 @@ export const cs = {
         CONFIRMED: "Objednávka se zpracovává",
         DELIVERED: "Objednávka dokončena",
         ORDER_CREATED: "Potvrzení přijetí objednávky",
+        PAYMENT_CONFIRMED: "Platba potvrzena",
+        PAYMENT_PENDING: "Čekáme na platbu",
         SHIPPED: shippedStatus,
       },
       loading: "Ověřuji odeslání potvrzovacího e-mailu…",
@@ -843,6 +854,7 @@ export const cs = {
       note: (max: number) => `Poznámka může mít nejvýše ${max} znaků.`,
       paymentRequired: "Vyberte způsob platby z nabídky OntOS.",
       phone: "Zadejte platné telefonní číslo.",
+      pickupBranchRequired: "Vyberte pobočku pro osobní odběr.",
       postalCode: (example: string) =>
         example === "" ? "Zadejte platné PSČ." : `Zadejte PSČ ve tvaru ${example}.`,
       required: "Vyplňte toto pole.",

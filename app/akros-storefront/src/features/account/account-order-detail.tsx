@@ -1,5 +1,7 @@
 "use client";
 
+import { orderDocumentCopy } from "./order-document-copy";
+
 import { grossUnitPriceMinor, orderLineGrossesMinor } from "@app/merchandise/domain/order-totals";
 import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -12,7 +14,9 @@ import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import { orderMoney } from "@/ontos/order-model";
+import { useBrand } from "@/brand/brand-context";
+import { akrosPickupBranches } from "@app/merchandise-storefront-contracts/akros-shipping";
+import { orderMoney, showPaymentStatus } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) =>
@@ -31,20 +35,33 @@ const AccountPaymentRow = ({
   paymentLabel: string;
   statusLabels: ReturnType<typeof useDictionary>["account"]["paymentStatus"];
 }) => {
+  const brand = useBrand();
   if (order.payment === undefined) {
     return null;
   }
-  const status = order.payment.status ?? "UNPAID";
+  const { label, method, priceMinor, status = "UNPAID" } = order.payment;
   return (
     <div className="flex flex-wrap justify-between gap-(--dimension-16)">
       <dt>{paymentLabel}</dt>
       <dd>
-        {methodName(methodNames, "payment", order.payment.method, order.payment.label)}
-        {order.payment.priceMinor > 0 ? ` · ${formatPrice(order.payment.priceMinor, money)}` : null}
-        {` · ${statusLabels[status]}`}
+        {methodName(methodNames, "payment", method, label)}
+        {priceMinor > 0 && <span> · {formatPrice(priceMinor, money)}</span>}
+        {showPaymentStatus(brand.id, method, status) ? ` · ${statusLabels[status]}` : null}
       </dd>
     </div>
   );
+};
+
+const accountShippingName = (
+  shipping: NonNullable<CustomerOrder["shipping"]>,
+  names: ReturnType<typeof useDictionary>["checkout"]["methods"],
+) => {
+  const method = methodName(names, "shipping", shipping.method, shipping.label);
+  const branch =
+    shipping.method === "OSOBNI_ODBER"
+      ? akrosPickupBranches.find(({ code }) => code === shipping.pickupBranch)
+      : undefined;
+  return branch === undefined ? method : `${method} – ${branch.title}`;
 };
 
 /** The shopper's note from checkout; nothing when the order has none. */
@@ -177,14 +194,7 @@ export const AccountOrderDetail = ({
             />
             {order.shipping && (
               <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-                <dt>
-                  {methodName(
-                    cs.checkout.methods,
-                    "shipping",
-                    order.shipping.method,
-                    order.shipping.label,
-                  )}
-                </dt>
+                <dt>{accountShippingName(order.shipping, cs.checkout.methods)}</dt>
                 <dd className="tabular-nums">{formatPrice(order.shipping.priceMinor, money)}</dd>
               </div>
             )}
@@ -202,7 +212,7 @@ export const AccountOrderDetail = ({
           </p>
         </AccountPanel>
       </div>
-      <OrderErpFollowUp copy={text} locale={locale} money={money} order={order} />
+      <OrderErpFollowUp copy={orderDocumentCopy(cs)} locale={locale} money={money} order={order} />
       {repeatable && hasCutReorders && (
         <div className="mb-(--dimension-24)">
           <AccountPanel title={text.cutReorderTitle}>

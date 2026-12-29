@@ -386,7 +386,7 @@ export const en: Dictionary = {
     },
     availability: "Availability",
     backorder: (available: string, missing: string, unit: string) =>
-      `${available} ${unit} in stock, ${missing} ${unit} on backorder`,
+      `${available} ${unit} in stock, ${missing} ${unit} on backorder. The price may change until you place the order.`,
     backToShop: "Back to the shop",
     chooseDelivery: "Choose shipping and payment",
     decrementQuantityOf: (label: string) => `Decrease quantity: ${label}`,
@@ -569,6 +569,8 @@ export const en: Dictionary = {
       company: "Company (optional)",
       companyId: "Company ID (optional)",
       companyIdValue: (value: string) => `Company ID: ${value}`,
+      cuttingHelp:
+        "Enter the number and length of pieces. This request does not change the order price. All notes together, including item labels, can contain up to 1,000 characters.",
       deliveryAddress: "Delivery address",
       differentDelivery: "Deliver the goods to an address other than the billing address",
       edit: "Change",
@@ -612,9 +614,16 @@ export const en: Dictionary = {
         "Card payment redirects you to the payment gateway; enter payment details only there.",
       paymentNote: "The chosen payment method is saved with the order.",
       paymentTitle: "Payment",
+      pickupBranchLabel: "Collection branch",
+      pickupBranchNote:
+        "Transferring goods from another branch may take an extra 1–2 days. Wait for the collection notice. You can pay at the branch in cash or by card at the terminal.",
       pickupLocations: "Personal pickup is available at these stores:",
       priceNote: "Price according to the current OntOS price list",
       retry: "Try again",
+      shipTogether: "Ship the entire order together",
+      shipTogetherNote:
+        "Clear this box to let AKROS split the order without further consent. We will agree any additional delivery charges with you separately.",
+      splitAllowed: "Partial delivery allowed",
       title: "Shipping",
     },
     demoNotice: "This is an interactive demo. No data is sent and no real order is created.",
@@ -625,6 +634,8 @@ export const en: Dictionary = {
         CONFIRMED: "Order is being processed",
         DELIVERED: "Order completed",
         ORDER_CREATED: "Order receipt confirmation",
+        PAYMENT_CONFIRMED: "Payment confirmed",
+        PAYMENT_PENDING: "Awaiting payment",
         SHIPPED: shippedStatus,
       },
       loading: "Checking that the confirmation e-mail has been sent…",
@@ -844,6 +855,7 @@ export const en: Dictionary = {
       note: (max: number) => `The note can have at most ${max} characters.`,
       paymentRequired: "Choose a payment method from the OntOS options.",
       phone: "Enter a valid phone number.",
+      pickupBranchRequired: "Choose a collection branch.",
       postalCode: (example: string) =>
         example === "" ? "Enter a valid postcode." : `Enter the postcode in the format ${example}.`,
       required: "Please fill in this field.",

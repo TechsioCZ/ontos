@@ -143,6 +143,7 @@ export const SymmyDemoOrderSchema = Schema.Struct({
     'number',
     'partyId',
     'payment',
+    'shipTogether',
     'status',
     'totalMinor',
     'totalVatMinor',

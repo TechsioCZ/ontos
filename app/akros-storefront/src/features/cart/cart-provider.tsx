@@ -417,6 +417,7 @@ const requestCartAddition = async (
         {
           ...item,
           priceExcludingVatMinor: tier?.priceExcludingVatMinor ?? item.priceExcludingVatMinor,
+          priceGroupStamp: previous?.priceGroupStamp ?? item.priceGroupStamp,
           priceMinor: tier?.priceMinor ?? item.priceMinor,
           quantity: cumulativeQuantity,
         },

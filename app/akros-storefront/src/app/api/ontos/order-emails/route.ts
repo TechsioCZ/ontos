@@ -16,7 +16,15 @@ const orderEmailsSince = Schema.decodeUnknownOption(
 );
 
 const receiptFields = Schema.Struct({
-  event: Schema.Literals(["ORDER_CREATED", "CONFIRMED", "SHIPPED", "DELIVERED", "CANCELLED"]),
+  event: Schema.Literals([
+    "ORDER_CREATED",
+    "PAYMENT_PENDING",
+    "PAYMENT_CONFIRMED",
+    "CONFIRMED",
+    "SHIPPED",
+    "DELIVERED",
+    "CANCELLED",
+  ]),
   eventLabel: Schema.optional(Schema.Unknown),
   sentAt: Schema.optional(Schema.Unknown),
   status: Schema.Literals(["SENDING", "SENT", "RETRY", "FAILED", "UNKNOWN", "SKIPPED"]),

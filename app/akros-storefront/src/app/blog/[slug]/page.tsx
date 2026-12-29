@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 
@@ -12,7 +11,7 @@ import { contentLocale } from "@/content/locale";
 import { blogCopy } from "@/content/pages";
 import { getDictionary, marketHref } from "@/ontos/active-market";
 import { articleLanguage, articleLanguages, readArticle } from "@/ontos/articles";
-import { localizedAlternates } from "@/ontos/localized-pages";
+import { absolutePageUrl, localizedAlternates } from "@/ontos/localized-pages";
 
 const articlePath = (slug: string) => `/blog/${slug}`;
 
@@ -32,16 +31,6 @@ const getArticle = cache(async (slug: string) => {
   }
 });
 
-const absoluteUrl = async () => {
-  const requestHeaders = await headers();
-  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
-  const origin =
-    host !== null && host !== ""
-      ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
-      : undefined;
-  return (path: string) => (origin === undefined ? path : new URL(path, origin).toString());
-};
-
 export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Metadata> => {
   const { slug } = await params;
   const read = await getArticle(slug);
@@ -49,7 +38,7 @@ export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Me
     return { title: blogCopy[await contentLocale()].title };
   }
   const { article } = read;
-  const [absolute, languages] = await Promise.all([absoluteUrl(), articleLanguages(slug)]);
+  const [absolute, languages] = await Promise.all([absolutePageUrl(), articleLanguages(slug)]);
   const canonical = absolute(await marketHref(articlePath(slug)));
   // Alternates name only the languages the article is published in: a missing translation is no page.
   const alternates = await localizedAlternates(

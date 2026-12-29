@@ -12,6 +12,25 @@ const denied = "Váš účet nemá schválený přístup do B2B. Obraťte se pro
 const unavailable = "Přístup nyní nelze ověřit. Zkuste to prosím za chvíli.";
 const isMe = Schema.is(StorefrontMeReadResponseSchema);
 
+const companyPath = "/api/ontos/account/company-request";
+const companyForm = `<details><summary>Požádat o firemní přístup</summary>
+<p>AKROS ručně ověří firmu a vaše oprávnění. Po schválení vám zašle pozvánku.</p>
+<form id="company" method="post" action="${companyPath}">
+<label>Jméno a příjmení<input name="name" autocomplete="name" maxlength="120" required></label>
+<label>Pracovní e-mail<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+<label>Název firmy<input name="company" autocomplete="organization" maxlength="160" required></label>
+<label>IČO<input name="ico" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></label>
+<p role="alert"></p><button>Odeslat žádost</button></form><p role="status"></p></details>
+<script>{const application=document.getElementById('company');let requestId;
+application.oninput=()=>{requestId=undefined};
+application.onsubmit=async event=>{
+ event.preventDefault();const button=application.querySelector('button');button.disabled=true;
+ try{requestId??=crypto.randomUUID();const response=await fetch(application.action,{method:'POST',referrerPolicy:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({...Object.fromEntries(new FormData(application)),requestId})});
+ const result=await response.json();if(response.ok && result.submitted===true){application.hidden=true;application.nextElementSibling.textContent='Žádost jsme přijali k ručnímu schválení. Přístup zatím nebyl udělen.';return}
+ application.querySelector('[role=alert]').textContent=result.message;
+ }catch{application.querySelector('[role=alert]').textContent='Přijetí žádosti se nepodařilo potvrdit. Zkuste to prosím znovu.'}finally{button.disabled=false}
+}}</script>`;
+
 /** This page is deliberately outside the store layout: even the header loads catalog data. */
 const accessPage = (refused: boolean) =>
   new NextResponse(
@@ -23,7 +42,7 @@ const accessPage = (refused: boolean) =>
 <form method="post" action="/api/ontos/account">
 ${refused ? `<p>${denied}</p>` : `<label>E-mail<input type="email" name="email" autocomplete="username" required></label><label>Heslo<input type="password" name="password" autocomplete="current-password" required></label>`}
 <p role="alert"></p><button>${refused ? "Odhlásit se" : "Přihlásit se"}</button></form>
-<p>Firemní účty zakládá AKROS. O přístup požádejte na <a href="mailto:akros@akros.cz">akros@akros.cz</a>.</p>
+${refused ? '<p>Firemní účty zakládá AKROS. O přístup požádejte na <a href="mailto:akros@akros.cz">akros@akros.cz</a>.</p>' : companyForm}
 <nav><a href="/cs/kontakty">Kontakty</a> · <a href="/cs/doprava-a-platba">Doprava a platba</a> · <a href="/cs/obchodni-podminky">Obchodní podmínky</a> · <a href="/cs/gdpr">Ochrana osobních údajů</a></nav></main>
 <script>document.querySelector('form').onsubmit=async event=>{
  event.preventDefault();const form=event.currentTarget;const button=form.querySelector('button');button.disabled=true;
@@ -73,7 +92,8 @@ const admission = async (request: NextRequest) => {
 
 const publicAccountRequest = (method: string, path: string) =>
   (method === "GET" && path.startsWith("/_next/static/")) ||
-  (method === "POST" && ["/api/ontos/account/invitation", "/api/ontos/account"].includes(path));
+  (method === "POST" &&
+    [companyPath, "/api/ontos/account/invitation", "/api/ontos/account"].includes(path));
 
 const publicInfo = (request: NextRequest) => {
   const { pathname } = request.nextUrl;

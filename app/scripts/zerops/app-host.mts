@@ -65,6 +65,7 @@ import { AppHostBootRefused, untilBootAccepted } from './boot-refusal.mts';
 import { ProcessDatabasePoolsLive } from './process-database-pools.mts';
 import {
   readSymmyDemoCustomerEnvironment,
+  symmyDemoBuyerVatAuthority,
   SymmyDemoCustomerAuthorityError,
   isSafeSymmyDemoEnrollmentReason,
   SymmyDemoCustomerDiscoveryLive,
@@ -2631,6 +2632,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   });
   if (ownersEnvironment.conflicts.length > 0) {
     return yield* failure(`owners store different values for ${ownersEnvironment.conflicts.join(', ')}`);
+  }
+  if (demoFixtures.demoFixturesEnabled) {
+    // Use the effective request process setting, which can differ from the supervisor's environment.
+    const inherited = yield* ConfigProvider.ConfigProvider;
+    const provider = ConfigProvider.fromUnknown(ownersEnvironment.environment).pipe(ConfigProvider.orElse(inherited));
+    const authority = yield* symmyDemoBuyerVatAuthority(yield* DateTime.now, provider);
+    yield* Console.log(`[app-host] stage Symmy AKROS buyer VAT source=${authority}`);
   }
   // Owners start holding no module credential: a key is attested for the release's revision, which exists only once
   // the owners run and are observed. The platform issues the keys after migrations and schema verification and before

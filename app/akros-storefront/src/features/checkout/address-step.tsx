@@ -8,6 +8,8 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { FormInput, FormTextarea } from "@/components/form-controls";
+import { useCart } from "@/features/cart/cart-provider";
+import { CuttingNoteFields } from "./cutting-note-fields";
 import { useCheckout } from "./checkout-provider";
 import { AddressFields } from "./address-fields";
 import { formatCountry } from "./checkout-format";
@@ -17,6 +19,7 @@ import {
   getDelivery,
   isPickupDelivery,
   ORDER_NOTE_MAX_LENGTH,
+  orderDraft,
   validateAddresses,
 } from "@/features/checkout/checkout-state";
 import type {
@@ -59,6 +62,7 @@ const BillingAddressCopy = ({ address }: { address: CheckoutAddress }) => {
 /** The shopper's optional note to the seller; it travels with the order as its note. */
 const OrderNoteField = ({ error }: { error?: string }) => {
   const { draft, updateDraft } = useCheckout();
+  const { cart } = useCart();
   const copy = useDictionary().checkout.address;
   return (
     <div className="sf-checkout-address-section">
@@ -75,6 +79,17 @@ const OrderNoteField = ({ error }: { error?: string }) => {
         size="sm"
         validateStatus={error === undefined ? "default" : "error"}
         value={draft.note}
+      />
+      <CuttingNoteFields
+        helpText={copy.cuttingHelp}
+        lines={cart.lines}
+        notes={draft.cuttingNotes ?? {}}
+        onChange={(key, value) =>
+          updateDraft((current) => ({
+            ...current,
+            cuttingNotes: { ...current.cuttingNotes, [key]: value },
+          }))
+        }
       />
     </div>
   );
@@ -170,7 +185,9 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const copy = checkout.address;
   const countries = useMarketCountries();
   const pickup = isPickupDelivery(getDelivery(draft, methods)?.id);
-  const validationDraft = pickup ? { ...draft, differentDeliveryAddress: false } : draft;
+  const { cart } = useCart();
+  const combined = orderDraft(draft, cart);
+  const validationDraft = pickup ? { ...combined, differentDeliveryAddress: false } : combined;
   const signedIn = (accountEmail ?? "") !== "";
   const addressBook = signedIn ? addresses : undefined;
   const formRef = useRef<HTMLFormElement>(null);
@@ -180,7 +197,7 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
       !signedIn ||
       Object.keys(
         validateAddresses(
-          { ...draft, differentDeliveryAddress: false },
+          { ...combined, differentDeliveryAddress: false },
           countries,
           checkout.validation,
         ),
@@ -196,12 +213,14 @@ export const AddressStep = ({ addresses }: { addresses?: readonly CheckoutSavedA
   const focusError = () =>
     requestAnimationFrame(() =>
       formRef.current
-        ?.querySelector<HTMLElement>('input[aria-invalid="true"], button[aria-invalid="true"]')
+        ?.querySelector<HTMLElement>(
+          'input[aria-invalid="true"], button[aria-invalid="true"], textarea[aria-invalid="true"]',
+        )
         ?.focus(),
     );
   const saveBilling = () => {
     const billingErrors = validateAddresses(
-      { ...draft, differentDeliveryAddress: false },
+      { ...combined, differentDeliveryAddress: false },
       countries,
       checkout.validation,
     );

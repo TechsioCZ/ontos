@@ -23,6 +23,8 @@ export const emailDeliverySources = EmailDeliverySourceSchema.literals;
 
 export const EmailDeliveryEventSchema = Schema.Literals([
   'ORDER_CREATED',
+  'PAYMENT_PENDING',
+  'PAYMENT_CONFIRMED',
   'CONFIRMED',
   'SHIPPED',
   'DELIVERED',
@@ -145,6 +147,8 @@ export const emailEventLabels = {
   ERP_DOCUMENT: 'Doklad z ERP',
   INQUIRY_RECEIVED: 'Nový dotaz z e-shopu',
   ORDER_CREATED: 'Přijetí objednávky',
+  PAYMENT_CONFIRMED: 'Potvrzení úhrady',
+  PAYMENT_PENDING: 'Čekáme na platbu',
   PAYMENT_REMINDER: 'Upomínka k úhradě',
   PERSON_INVITED: 'Pozvánka do OntOS',
   SHIPPED: 'Předáno dopravci',
@@ -270,12 +274,22 @@ export const AkrosOrderInputSchema = Schema.Struct({
   ),
   number: Schema.String,
   /** The storefront payment selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
-  payment: Schema.optionalKey(Schema.Struct({ method: AkrosOrderPaymentMethodSchema })),
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      method: AkrosOrderPaymentMethodSchema,
+      priceMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      provider: Schema.optionalKey(Schema.String),
+      providerRef: Schema.optionalKey(Schema.String),
+      status: Schema.optionalKey(Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED'])),
+    }),
+  ),
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
   /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({
+      label: Schema.optionalKey(Schema.String),
       method: AkrosOrderShippingMethodSchema,
+      pickupBranch: Schema.optionalKey(Schema.NonEmptyString),
       priceMinor: Schema.Finite,
       vatRate: Schema.Finite,
     }),

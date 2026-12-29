@@ -64,6 +64,33 @@ describe("CartProvider", () => {
     await waitFor(() => expect(screen.getByTestId<HTMLInputElement>("item-count").value).toBe("1"));
   });
 
+  it("keeps the previous group baseline when merging an equally priced item", async () => {
+    const user = userEvent.setup();
+    const storage = window.localStorage;
+    const key = "akros-demo-cart-v3";
+    const priceGroupStamp = "a".repeat(64);
+    storage.clear();
+    storage.setItem(
+      key,
+      JSON.stringify({ lines: [{ ...item, priceGroupStamp, quantity: 1 }], version: 3 }),
+    );
+    render(
+      <CartProvider storage={storage}>
+        <CartQuantity />
+        <AddToCartButton item={{ ...item, priceGroupStamp: "b".repeat(64) }} />
+      </CartProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLInputElement>("line-quantity").value).toBe("1"),
+    );
+    await user.click(screen.getByRole("button"));
+    await waitFor(() =>
+      expect(JSON.parse(storage.getItem(key) ?? "null")).toMatchObject({
+        lines: [{ priceGroupStamp, quantity: 2 }],
+      }),
+    );
+  });
+
   it("adds the requested minimum order quantity", async () => {
     const user = userEvent.setup();
 

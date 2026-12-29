@@ -429,6 +429,27 @@ describe("ProductPurchaseForm", () => {
     );
   });
 
+  it("names the unrounded decimal pack and step in the affected variant's warning", () => {
+    const live = {
+      ...variants[0],
+      minimumQuantity: 0.001,
+      packageQuantity: 0.0025,
+      quantityStep: 0.001,
+      unit: "kg",
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", live: [] }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const packs = quantityFor(live, "package");
+    expect(packs.value).toBe("2");
+    const warning = screen.getByText(/0,0025 kg.*0,001 kg/u);
+    expect(packs.getAttribute("aria-describedby")).toContain(warning.id);
+  });
+
   it("does not silently invent a 300 piece pack when the AKROS pack of 250 conflicts with the step of 100", () => {
     const live = {
       ...variants[0],

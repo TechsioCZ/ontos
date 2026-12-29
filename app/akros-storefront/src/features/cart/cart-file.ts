@@ -1,3 +1,4 @@
+import { isStockQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
 import type { CartLine } from "./cart-state";
 
 /** Largest number of data rows one imported file may carry; later rows are reported, not read. */
@@ -180,10 +181,10 @@ export const parseCartRecords = (lines: readonly CartFileRecord[]): CartFilePars
   const titles = (all[0]?.cells ?? []).map(fold);
   const codeColumn = titles.findIndex((title) => codeTitles.has(title));
   const quantityColumn = titles.findIndex((title) => quantityTitles.has(title));
-  const headed = codeColumn !== -1 || quantityColumn !== -1;
+  const headed = codeColumn !== -1 && quantityColumn !== -1;
   const data = headed ? all.slice(1) : all;
-  const code = headed && codeColumn !== -1 ? codeColumn : 0;
-  const quantity = headed && quantityColumn !== -1 ? quantityColumn : 1;
+  const code = headed ? codeColumn : 0;
+  const quantity = headed ? quantityColumn : 1;
   const result: CartFileParse = {
     invalid: [],
     rows: [],
@@ -196,7 +197,12 @@ export const parseCartRecords = (lines: readonly CartFileRecord[]): CartFilePars
       quantity: quantityOf(record.cells[quantity] ?? ""),
       row: record.row,
     };
-    if (entry.code === "" || Number.isNaN(entry.quantity) || entry.quantity <= 0) {
+    if (
+      entry.code === "" ||
+      entry.code.length > 64 ||
+      entry.quantity <= 0 ||
+      !isStockQuantity(entry.quantity)
+    ) {
       result.invalid.push({ code: entry.code, row: entry.row });
     } else {
       result.rows.push(entry);

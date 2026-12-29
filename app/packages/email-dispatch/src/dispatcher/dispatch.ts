@@ -186,7 +186,7 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
   const orders =
     orderPlan === undefined
       ? []
-      : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((order) => ({ order, ...orderPlan }));
+      : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((row) => ({ ...row, ...orderPlan }));
   const orderEmails = yield* Effect.forEach(
     orders,
     Effect.fn('EmailDispatch.planOrder')(function* planOrder({ order, ...plan }) {
@@ -354,7 +354,9 @@ export const dispatchEmailBatchWith = Effect.fn('EmailDispatch.dispatchEmailBatc
   const [shop] = yield* activateStorefrontOrders(AKROS_LEGAL_ENTITY_ID, enabledSince);
   const akrosCompany = environment.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID;
   const [akros] =
-    akrosCompany === undefined || environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL === undefined
+    akrosCompany === undefined ||
+    akrosCompany === AKROS_LEGAL_ENTITY_ID ||
+    environment.AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL === undefined
       ? []
       : yield* activateStorefrontOrders(akrosCompany, null);
   const storefronts: ServedStorefronts = { akros, shop };

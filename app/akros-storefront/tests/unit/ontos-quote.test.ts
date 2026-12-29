@@ -5,6 +5,7 @@ import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { CatalogProduct } from "@/ontos/catalog-types";
+import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { quantityBreakOf, quoteCart } from "@/ontos/quote";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
@@ -96,7 +97,7 @@ const markets = locales.map((locale, index) => ({
   supportedLocales: [locale],
 }));
 interface QuoteCatalogFixture {
-  products: ReturnType<typeof product>[];
+  products: (ReturnType<typeof product> & { catalogProductId?: string })[];
   revision: number;
 }
 interface QuoteOwnerFixture {
@@ -111,6 +112,8 @@ interface QuoteOwnerFixture {
     >[];
   };
 }
+const variantId = "22222222-2222-4222-8222-222222222222";
+let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
 let catalog: QuoteCatalogFixture;
 let ownerAnswer: QuoteOwnerFixture;
@@ -178,6 +181,20 @@ beforeAll(async () => {
   });
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
+    if (path === `${STOREFRONT_API_PREFIX}/portal-account/catalog-page-prices`) {
+      return Response.json({
+        outcome: "PRICED",
+        prices: [
+          {
+            currencyCode: "CZK",
+            netAmount: "1.000000000",
+            outcome: "PRICE_FOUND",
+            priceGroupId,
+            variantId,
+          },
+        ],
+      });
+    }
     if (path === "/api/ontos/cart") {
       const context = nextRequest(request.url, { headers: request.headers });
       try {
@@ -210,6 +227,7 @@ beforeEach(async () => {
   clearSharedReads();
   network.requests.length = 0;
   actionSent.length = 0;
+  priceGroupId = null;
   returnedMarketId = null;
   catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
@@ -221,6 +239,10 @@ const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
   const context = nextRequest(`${network.origin}/api/ontos/cart`, {
     headers: { "x-akros-market-locale": "cs" },
   });
+  if (priceGroupId !== null) {
+    context.request.headers.set("cookie", "commerce-portal.session_token=fixture-only");
+    context.request.headers.set("host", new URL(network.origin).host);
+  }
   try {
     return await context.run(() => quoteCart(...args));
   } finally {
@@ -230,6 +252,42 @@ const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
 };
 
 describe("server cart quote", () => {
+  it("requires confirmation when the verified group changes at the same net and gross", async () => {
+    priceGroupId = "33333333-3333-4333-8333-333333333333";
+    rstest.stubEnv(
+      "ONTOS_STOREFRONT_ERP_OFFERS",
+      JSON.stringify({
+        [seller.resourceId]: {
+          channelId: "B2C",
+          currencyCode: "CZK",
+          marketId: "cz",
+          unitId: "55555555-5555-4555-8555-555555555555",
+          unitQuantity: "1",
+        },
+      }),
+    );
+    catalog.products = [
+      {
+        ...product({ catalogVariantId: variantId }),
+        catalogProductId: "11111111-1111-4111-8111-111111111111",
+      },
+    ];
+    const first = await quoteInRequest(cart(1, 121));
+    expect(first.canCheckout).toBe(true);
+    expect(JSON.stringify(first)).not.toContain(priceGroupId);
+    priceGroupId = "44444444-4444-4444-8444-444444444444";
+    const changed = await quoteInRequest(first.cart);
+    expect(changed.priceChanged).toBe(true);
+    expect(changed.canCheckout).toBe(false);
+    expect(JSON.stringify(changed)).not.toContain(priceGroupId);
+    expect(actionSent).toHaveLength(1);
+    const accepted = await quoteInRequest(changed.cart);
+    expect(accepted.canCheckout).toBe(true);
+    expect(await actionSent.at(-1)?.json()).toMatchObject({
+      command: { dryRun: true, lines: [{ customerGroupPrice: { priceGroupId } }] },
+    });
+  });
+
   it("returns the owner's breakdown and requires confirmation if the cutting charge changes", async () => {
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
     const cutQuote = {

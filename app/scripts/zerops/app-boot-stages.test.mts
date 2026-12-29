@@ -206,3 +206,22 @@ it.live('shows a failed Symmy demo bootstrap stage with its reason and fails the
     expect(verified.stdout).toContain(reason);
   }),
 );
+
+it.live('warns when the new AKROS import route is enrolled but TAX still requires manual administration', () =>
+  Effect.gen(function* manualBuyerVat() {
+    const reason = '[app-host] stage Symmy AKROS buyer VAT source=manual';
+    const log = RUNTIME_LOG.replace(
+      NEW_MIGRATOR,
+      [
+        line('18:42:15.000000', OLD, '[app-host] stage Symmy AKROS buyer VAT source=ready'),
+        line('18:42:16.000000', NEW, reason),
+        NEW_MIGRATOR,
+      ].join('\n'),
+    );
+    const { report, verified } = yield* readStages({ RUNTIME_LOG: log });
+    expect(report.stdout).toContain(reason);
+    expect(report.stdout).not.toContain('source=ready');
+    expect(verified.stdout).toContain('::warning::AKROS buyer VAT imports are not authorized by the configured source');
+    expect(verified.status).toBe(0);
+  }),
+);

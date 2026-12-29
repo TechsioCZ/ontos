@@ -1,6 +1,14 @@
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
+import {
+  AkrosOnlinePaymentSchema,
+  AkrosParcelSettingsSchema,
+  AkrosPickupBranchSchema,
+  defaultAkrosOnlinePayment,
+  defaultAkrosParcelSettings,
+} from './akros-shipping.ts';
+import type { AkrosOnlinePayment } from './akros-shipping.ts';
 import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
@@ -311,10 +319,18 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
   Schema.Struct({
     feedLocks: FeedLockSchema.pipe(Schema.Array, Schema.optionalKey),
     mainSourceProductsOnly: Schema.Boolean,
+    onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
+    parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
+const akrosShopId = StorefrontAppIdSchema.make('akros-storefront');
+export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.onlinePaymentByShipping ?? defaultAkrosOnlinePayment;
+/** Both AKROS channels use the company's current CZK parcel settings. */
+export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
+  settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
 /** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
 const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
   'akros-storefront',
@@ -738,7 +754,11 @@ export const storefrontPaymentMethods = {
  * carrier (the carrier collects it), and online card payment never with Toptrans (AKROS restricts that pairing);
  * online payment otherwise goes with every shipping, as does a bank-transfer invoice.
  */
-export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
+export const paymentFitsShipping = (
+  payment: StorefrontPaymentMethod,
+  shipping: ShippingMethod,
+  online?: AkrosOnlinePayment,
+): boolean => {
   if (payment === 'CASH_AT_STORE') {
     return shipping === 'OSOBNI_ODBER';
   }
@@ -746,6 +766,9 @@ export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: 
     return shipping !== 'OSOBNI_ODBER';
   }
   if (payment === 'ONLINE_GATEWAY') {
+    if (shipping === 'PPL' || shipping === 'DPD' || shipping === 'OSOBNI_ODBER') {
+      return online?.[shipping] ?? true;
+    }
     return shipping !== 'TOPTRANS';
   }
   return true;
@@ -801,8 +824,11 @@ export const shippingMethodFor = (method: ShippingMethod, brand?: string) =>
 export const OrderShippingSchema = Schema.Struct({
   label: Schema.String,
   method: ShippingMethodSchema,
+  pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
   /** Gross shipping price (incl. VAT). */
   priceMinor: MinorAmountSchema,
+  /** Not all physical measurements were available: check this parcel before dispatch. */
+  requiresReview: Schema.optionalKey(Schema.Literal(true)),
   /** The standard rate in force when the order was placed (0 for a non-payer). */
   vatRate: VatPercentSchema,
 });
@@ -1064,7 +1090,9 @@ export const OrderSchema = Schema.Struct({
    * are shown as stored; only `false` orders carry amounts this rule reproduces.
    */
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
+  /** AKROS complete delivery instruction, independent of any later change of carrier. */
   shipping: Schema.optionalKey(OrderShippingSchema),
+  shipTogether: Schema.optionalKey(Schema.Boolean),
   status: OrderStatusSchema,
   totalMinor: MinorAmountSchema,
   totalVatMinor: MinorAmountSchema,

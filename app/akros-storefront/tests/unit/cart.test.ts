@@ -38,6 +38,18 @@ const variant = (id: string, priceMinor = 194, priceExcludingVatMinor = 160): Ca
 });
 
 describe("local demo cart", () => {
+  it("restores only valid price group stamps without dropping the line", () => {
+    const restore = (priceGroupStamp: string) =>
+      parseStoredCart(
+        JSON.stringify({ lines: [{ ...screw, priceGroupStamp, quantity: 1 }], version: 3 }),
+      ).lines;
+    const stamp = "a".repeat(64);
+    expect(restore(stamp)).toEqual([{ ...screw, priceGroupStamp: stamp, quantity: 1 }]);
+    for (const invalid of ["g".repeat(64), `${stamp}0`, "a"]) {
+      expect(restore(invalid)).toEqual([{ ...screw, quantity: 1 }]);
+    }
+  });
+
   it("adds a new product and merges subsequent quantities", () => {
     const once = cartReducer(createEmptyCart(), { item: screw, quantity: 1, type: "add" });
     const three = cartReducer(once, { item: screw, quantity: 2, type: "add" });

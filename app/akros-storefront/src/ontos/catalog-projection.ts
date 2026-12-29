@@ -697,6 +697,8 @@ const priceTiersOf = (
 };
 const weightOf = (grams: number | undefined, sku: string, unit: string): number | undefined =>
   grams !== undefined && grams > 0 ? grams / 1000 : sourceUnitWeightKg(sku, unit);
+const measuredWeight = (grams: number | undefined, inherited: number | undefined) =>
+  grams !== undefined && grams > 0 ? grams : inherited;
 const variantOf = (
   v: CatalogSource,
   p: CatalogSource,
@@ -712,8 +714,7 @@ const variantOf = (
   const packageQuantity = positivePackage(v.packageQuantity);
   const unit =
     filled(v.sourceUnit) ?? filled(v.unit) ?? filled(p.sourceUnit) ?? filled(p.unit) ?? "ks";
-  const grams =
-    v.weightGrams === undefined || v.weightGrams === 0 ? singleVariantProductWeight : v.weightGrams;
+  const grams = measuredWeight(v.weightGrams, singleVariantProductWeight);
   const sourceNetWeight = weightOf(grams, text(v.sku), unit);
   const constraints = purchaseConstraints(
     minimum,
@@ -751,6 +752,10 @@ const variantOf = (
   }
   if (description !== undefined) {
     variant.description = description;
+  }
+  // The legacy display index is not evidence for a carrier's eligibility check.
+  if (grams !== undefined) {
+    variant.parcelWeightGrams = grams;
   }
   if (sourceNetWeight !== undefined) {
     variant.sourceNetWeight = sourceNetWeight;
@@ -862,6 +867,9 @@ const addProductText = (product: CatalogProduct, p: CatalogSource): void => {
   if (seoDescription !== undefined) {
     product.seoDescription = seoDescription;
   }
+  if (p.lengthMm !== undefined && p.lengthMm > 0) {
+    product.lengthMm = p.lengthMm;
+  }
   const dimensions = [p.lengthMm, p.widthMm, p.heightMm].flatMap((mm) =>
     mm !== undefined && mm > 0 ? [mm.toLocaleString("cs-CZ")] : [],
   );
@@ -916,6 +924,9 @@ const addProductOffer = (
     product.priceUnavailableReason = price.issue;
   }
   if (summary.count === 0 && product.detail.variants.length === 0) {
+    if (p.weightGrams !== undefined && p.weightGrams > 0) {
+      product.parcelWeightGrams = p.weightGrams;
+    }
     const netWeight = weightOf(p.weightGrams, text(p.sku), product.unit);
     if (netWeight !== undefined) {
       product.netWeight = netWeight;
@@ -944,7 +955,10 @@ const productOf = (
     return null;
   }
   const records = rows(p.variantRecords);
-  const singleWeight = records.length === 1 ? p.weightGrams : undefined;
+  const singleWeight =
+    records.length === 1 && variantSummaryOf(recordOf(p.variantSummary)).count <= 1
+      ? p.weightGrams
+      : undefined;
   const variants = records.flatMap((record) => {
     const variant = variantOf(record, p, money, singleWeight, locale);
     return variant === null ? [] : [variant];

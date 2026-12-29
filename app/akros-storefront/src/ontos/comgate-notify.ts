@@ -59,7 +59,7 @@ const checkNotification = async (
   if (status.transId !== push.transId || status.refId !== push.refId) {
     return refuse(409, "Transaction mismatch");
   }
-  const order = await readPaymentOrderByNumber(push.refId, { operation: lifetime });
+  const order = await readPaymentOrderByNumber(push.refId, push.transId, { operation: lifetime });
   if (order === null) {
     return refuse(404, "Order not found");
   }

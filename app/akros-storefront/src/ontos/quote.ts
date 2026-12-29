@@ -10,7 +10,7 @@ import {
   ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { cartLineKey } from "@/features/cart/cart-state";
+import { cartLineKey, CartPriceGroupStampSchema } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -55,6 +55,7 @@ const isCartLine = Schema.is(
     cutQuote: Schema.optionalKey(Schema.Unknown),
     /** The net unit price shown (net first): the price an order is checked against. */
     priceExcludingVatMinor: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    priceGroupStamp: Schema.optionalKey(CartPriceGroupStampSchema),
     priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     productId: Schema.String,
     quantity: Schema.Finite.check(Schema.isGreaterThan(0), Schema.makeFilter(isStockQuantity)),
@@ -424,6 +425,26 @@ export const quantityBreakOf = (
     : undefined;
 };
 
+const applyCatalogMeasurements = (
+  result: CartLine,
+  product: CatalogProduct,
+  variant: CatalogProductVariant | undefined,
+) => {
+  const item = variant ?? product;
+  if (item.parcelWeightGrams !== undefined) {
+    result.parcelWeightGrams = item.parcelWeightGrams;
+  }
+  const lengthMm = result.cut?.cutLengthMm ?? product.lengthMm;
+  if (lengthMm !== undefined && Number.isFinite(lengthMm) && lengthMm > 0) {
+    result.lengthMm = lengthMm;
+  }
+  // Fresh kg per sales unit from the projection; unknown stays absent.
+  const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
+  if (unitWeightKg !== undefined) {
+    result.unitWeightKg = unitWeightKg;
+  }
+};
+
 const verifiedCartLine = (
   line: CartLine,
   product: CatalogProduct,
@@ -435,6 +456,7 @@ const verifiedCartLine = (
   const item = variant ?? product;
   const {
     dealerDiscount: _clientDiscount,
+    priceGroupStamp: _clientStamp,
     quantityPriceFrom: _clientBreak,
     unitWeightKg: _clientWeight,
     yourPrice: _clientYours,
@@ -451,11 +473,14 @@ const verifiedCartLine = (
     vatRate: product.vatRate,
     ...cartPurchaseTerms(item, line.cut === undefined && getBrandId() === "akros"),
   };
-  // Fresh kg per sales unit from the projection; unknown stays absent.
-  const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
-  if (unitWeightKg !== undefined) {
-    result.unitWeightKg = unitWeightKg;
+  // Scope the opaque comparison to one linked unit, not to a customer across the catalogue.
+  const variantRef = item.customerPrice?.catalogVariantId ?? item.catalogVariantId;
+  if (variantRef !== undefined) {
+    result.priceGroupStamp = createHash("sha256")
+      .update(JSON.stringify([variantRef, item.customerPrice?.priceGroupId ?? null]))
+      .digest("hex");
   }
+  applyCatalogMeasurements(result, product, variant);
   if (item.customerPrice !== undefined) {
     result.yourPrice = true;
     const bps = item.customerPrice.dealerDiscountBps;
@@ -476,7 +501,7 @@ const productLabel = (
 ): string => (variant ? `${product.name} (${variant.label})` : product.name);
 
 const quoteLine = (
-  line: CartLine,
+  { lengthMm: _clientLength, parcelWeightGrams: _clientParcelWeight, ...line }: CartLine,
   model: ReturnType<typeof createCatalog>,
   t: Dictionary,
   money: MoneyFormat,
@@ -513,23 +538,27 @@ const quoteLine = (
   const tiers = variant?.priceTiers ?? product.detail.priceTiers;
   const tier = quantityTierForQuantity(tiers, line.quantity);
   const price = tier?.priceMinor ?? item.priceMinor;
+  const verified = verifiedCartLine(line, product, variant, price, tier, tiers);
+  const groupChanged =
+    line.priceGroupStamp !== undefined && line.priceGroupStamp !== verified.priceGroupStamp;
   return {
     issues: [
       ...stockIssues(item, line, label, messages),
       ...quantityIssues(item, line, label, messages),
     ],
-    line: verifiedCartLine(line, product, variant, price, tier, tiers),
+    line: verified,
     // Net first: the net unit price is what the order is checked against; the gross shown follows it. A line priced
     // at another break of the same published tiers (its quantity changed in the cart) only moves to the break its
     // quantity reaches: the catalog price did not change, so the shopper has nothing to accept.
     priceChanged:
-      tier === undefined
+      groupChanged ||
+      (tier === undefined
         ? line.priceExcludingVatMinor !== undefined || line.priceMinor !== price
         : !tiers.some(
             (candidate) =>
               candidate.priceExcludingVatMinor === line.priceExcludingVatMinor &&
               candidate.priceMinor === line.priceMinor,
-          ),
+          )),
   };
 };
 

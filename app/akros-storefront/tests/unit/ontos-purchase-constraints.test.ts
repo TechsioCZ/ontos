@@ -70,6 +70,21 @@ describe("AKROS order increments", () => {
       ),
     ).toBeUndefined();
   });
+  it("splits only the excess after rounding a decimal order to its step", () => {
+    const wire = { ...item, minimumQuantity: 0.1, quantityStep: 0.1, stockCount: 0.3, unit: "m" };
+    for (const [input, excess] of [
+      [0.3, 0],
+      [0.31, 0.1],
+    ] as const) {
+      const quantity = typedOrderQuantity(wire, input, true);
+      expect(quantity).toBe(excess === 0 ? 0.3 : 0.4);
+      expect(stockSplit({ quantity: Number(quantity), stockCount: wire.stockCount })).toEqual({
+        available: 0.3,
+        backordered: excess,
+      });
+    }
+  });
+
   it("keeps loose stock and physical packages independent for AKROS backorders", () => {
     const live = { ...item, minimumQuantity: 100, quantityStep: 1, stockCount: 80 };
     expect(typedOrderQuantity(live, 1, true)).toBe(100);

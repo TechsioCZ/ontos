@@ -184,6 +184,10 @@ const cellText = (element: Element, shared: readonly string[]) => {
       return value;
     }
     default: {
+      // Integer identifiers must not lose leading zeros or digits beyond JS safe precision.
+      if (/^\d+$/u.test(value.trim())) {
+        return value;
+      }
       const number = Number(value);
       return value.trim() !== "" && Number.isFinite(number) ? String(number) : value;
     }
