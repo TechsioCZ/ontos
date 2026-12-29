@@ -217,6 +217,7 @@ it("reads only the current company’s active colleagues, never a selector in th
   const company = crypto.randomUUID();
   const other = crypto.randomUUID();
   const colleague = crypto.randomUUID();
+  const profileId = crypto.randomUUID();
   const paths: string[] = [];
   const network = await serveHttp((request) => {
     const { pathname } = new URL(request.url);
@@ -233,7 +234,7 @@ it("reads only the current company’s active colleagues, never a selector in th
           {
             counterpartyId: company,
             permissions: ["counterparty.profile.read", "counterparty.access.read"],
-            profileId: crypto.randomUUID(),
+            profileId,
             state: "ACTIVE",
           },
         ],
@@ -282,10 +283,21 @@ it("reads only the current company’s active colleagues, never a selector in th
     rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
     rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
     rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
-    const { readCompanies } = await import("@/ontos/company-account");
+    const { readCompanies, readCompanyGrants } = await import("@/ontos/company-account");
     expect(await context.run(readCompanies)).toEqual([
-      { counterpartyId: company, users: [colleague] },
+      {
+        counterpartyId: company,
+        permissions: ["counterparty.profile.read", "counterparty.access.read"],
+        profileId,
+        state: "ACTIVE",
+      },
     ]);
+    expect(paths.filter((path) => path.endsWith("/access-grants"))).toHaveLength(0);
+    const grants = await context.run(() => readCompanyGrants(company));
+    expect(
+      grants.filter((grant) => grant.state === "ACTIVE").map((grant) => grant.principalId),
+    ).toContain(colleague);
+    expect(grants.some((grant) => grant.state === "REVOKED")).toBe(true);
     expect(paths.some((path) => path.includes(other))).toBe(false);
   } finally {
     await context.close();

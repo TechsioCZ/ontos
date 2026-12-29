@@ -161,6 +161,12 @@ const changeOwnConsentAfterCommit = Effect.fn('UpdateOwnCustomerConsentAction.af
  */
 export const updateOwnCustomerConsentAction = defineAction(
   {
+    accessActor: {
+      callers: ['commerce-storefront-api'],
+      reason: 'The Storefront API edge relays the registered Storefront client for the signed-in customer’s own portal',
+      subject: 'identity',
+      subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
+    },
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.customer-context.update-own-customer-consent.access.v1',
