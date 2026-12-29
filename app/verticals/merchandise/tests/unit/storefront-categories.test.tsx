@@ -13,7 +13,7 @@ import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
 import { RecordsPage, preloadPage } from '../../src/routes/[lang]/provoz/produkty/page.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
 
-const path = '/cs/provoz/kategorie-eshopu';
+const path = '/cs/provoz/kategorie';
 const view = 'storefront-categories';
 const context = {
   legalEntityId: 'company-a',
@@ -94,6 +94,7 @@ it.live(
       expect(document.querySelector('#category-name')).toBeNull();
       expect(buttons('Smazat kategorii')).toHaveLength(0);
       const back = document.querySelector('header a')?.getAttribute('href');
+      expect(back?.split('?')[0]).toBe(path);
       expect(back).toContain('q=srouby');
       expect(back).toContain('page=2');
       const directory = { includeCategories: true, limit: 0, ordersLimit: 0, totals: [] };

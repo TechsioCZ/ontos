@@ -71,7 +71,7 @@ const useCategoryPage = (id: string | undefined) => {
 };
 
 const directoryPath = (url: CatalogUrl, id?: string) => {
-  const path = `${url.root}/kategorie-eshopu`;
+  const path = `${url.root}/kategorie`;
   return catalogHref(id === undefined ? path : `${path}/${encodeURIComponent(id)}`, url.query, { create: null });
 };
 const categoryColumns = (

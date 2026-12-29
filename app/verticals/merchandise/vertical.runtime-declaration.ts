@@ -271,7 +271,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
               key: 'storefront-categories',
               label: { cs: 'Kategorie e-shopu', en: 'Shop categories' },
               order: 507,
-              routePath: '/provoz/kategorie-eshopu',
+              routePath: '/provoz/kategorie',
             },
           ],
         }),
