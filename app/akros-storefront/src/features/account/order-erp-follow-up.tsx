@@ -11,6 +11,10 @@ import type {
 import { AccountPanel } from "./account-content";
 
 type Copy = ReturnType<typeof orderDocumentCopy>;
+type ShipmentCopy = Pick<
+  Copy,
+  "shipmentNumber" | "shipmentShipped" | "shipments" | "shipmentTrack"
+>;
 
 const formatDate = (value: string, locale: string) =>
   new Date(value).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
@@ -36,7 +40,11 @@ const documentFacts = (
     : [copy.erpDocumentVariableSymbol(document.variableSymbol)]),
 ];
 
-const shipmentFacts = (shipment: CustomerOrderShipment, copy: Copy, locale: string): string[] => [
+const shipmentFacts = (
+  shipment: CustomerOrderShipment,
+  copy: ShipmentCopy,
+  locale: string,
+): string[] => [
   ...(shipment.carrier === undefined ? [] : [shipment.carrier]),
   ...(shipment.packageState === undefined ? [] : [shipment.packageState]),
   ...(shipment.shippedAt === undefined
@@ -54,7 +62,7 @@ export const OrderShipments = ({
   locale,
   order,
 }: {
-  copy: Copy;
+  copy: ShipmentCopy;
   locale: string;
   order: Pick<CustomerOrder, "erpState">;
 }) => {
