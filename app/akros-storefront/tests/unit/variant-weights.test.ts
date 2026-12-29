@@ -182,7 +182,7 @@ describe("owner parcel measurements", () => {
       unit: "m",
     });
     expect(product).not.toHaveProperty("lengthMm");
-    expect(legacy.sourceNetWeight).toBe(0.001);
+    expect(legacy).toMatchObject({ sourceNetWeight: 0.001, unit: "m" });
     expect(legacy).not.toHaveProperty("parcelWeightGrams");
   });
 });

@@ -357,8 +357,12 @@ export const guestVoucherJourney = <Requirements>(context: I3Context<Requirement
           .slice(mark)
           .filter(({ request }) => /\/carts\/current(?:\/(?:choices|lines(?:\/[^/?]+)?))?(?:\?|$)/u.test(request.path));
       yield* Effect.logInfo('Cart voucher', { phase: 'browser', step: 'before' });
-      for (const [visit, amounts] of Object.entries(voucherVisits)) {
-        const facts = yield* context.run(visit).pipe(
+      const visits = [
+        [context.run('voucher.code'), voucherVisits['voucher.code']],
+        [context.run('voucher.return'), voucherVisits['voucher.return']],
+      ] as const;
+      for (const [visit, amounts] of visits) {
+        const facts = yield* visit.pipe(
           Effect.mapError(
             (error) =>
               new JourneyFailure({

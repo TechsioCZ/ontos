@@ -109,9 +109,9 @@ it.each(["b2c", "b2b"])(
         throw new Error("The form must issue a valid newsletter choice");
       }
       ids.add(choice.requestId);
-      expect(window.localStorage.length).toBe(1);
+      expect(window.localStorage).toHaveLength(1);
       expect(window.localStorage.getItem(cartKey)).toBe(cart);
-      expect(window.sessionStorage.length).toBe(0);
+      expect(window.sessionStorage).toHaveLength(0);
       expect(document.cookie).toBe("");
       expect(document.querySelector("script, iframe, img")).toBeNull();
       expect("dataLayer" in window).toBe(false);

@@ -1350,6 +1350,7 @@ const cartSource = (file: string, readInput: typeof read) => {
 const marketJourneys = 'journeys-market';
 const buyerJourneys = 'journeys-buyer';
 const promotionJourneys = 'journeys-i3';
+const voucherTitles = ['voucher.code', 'voucher.return'] as const;
 const cartRunner = (name: string, readInput: typeof read) => {
   const runner = cartSource(cartSupport(name), readInput);
   const { code, launches } = runner;
@@ -1382,7 +1383,7 @@ const usesSharedCartRunner = ({ calls, code }: ReturnType<typeof cartSource>) =>
 const collectSharedCartJourneys = (
   host: (suffix: string, module: string, call: string) => boolean,
   support: (name: string) => ReturnType<typeof cartSource>,
-  dispatch: (name: string, runner: string, title: string) => void,
+  dispatch: (name: string, runner: string, title: string, ...otherTitles: string[]) => void,
 ) => {
   const promotion = host('w68-browser', 'journeys', "runJourneys(browserWorld, session, 'w68')");
   const buyer = host('buyer-browser', 'journeys', "runJourneys(withBuyer, yield* signIn(world), 'buyer')");
@@ -1408,10 +1409,12 @@ const collectSharedCartJourneys = (
     usesSharedCartRunner(journeys) &&
     journeys.code.includes("from './browser-journeys-i3.ts'") &&
     journeys.code.includes('const guestI3 = { bw, directory, journey, run };') &&
-    journeys.calls.has('guestVoucherJourney(guestI3)') &&
-    support(promotionJourneys).calls.has("context.run('voucher.code')")
+    journeys.calls.has('guestVoucherJourney(guestI3)')
   ) {
-    dispatch(promotionJourneys, 'spec', 'voucher.code');
+    const { calls } = support(promotionJourneys);
+    if (voucherTitles.every((title) => calls.has(`context.run('${title}')`))) {
+      dispatch(promotionJourneys, 'spec', ...voucherTitles);
+    }
   }
 };
 const cartDeploymentRuns = (setup: ReturnType<typeof cartSource>, driver: string, module: string) =>
@@ -1481,13 +1484,13 @@ const cartCollection = (inputs: Pick<BrowserInputs, 'appRoot' | 'tests' | 'read'
       code.includes(`yield* ${call}`)
     );
   };
-  const dispatch = (name: string, runner: string, title: string) => {
+  const dispatch = (name: string, runner: string, title: string, ...otherTitles: string[]) => {
     const file = cartSpec(name);
-    if (
-      files.includes(file) &&
-      cartRunner(runner, inputs.read) &&
-      [...cartSource(file, inputs.read).calls].some((call) => call.startsWith(`test('${title}',`))
-    ) {
+    if (!files.includes(file) || !cartRunner(runner, inputs.read)) {
+      return;
+    }
+    const calls = [...cartSource(file, inputs.read).calls];
+    if ([title, ...otherTitles].every((id) => calls.some((call) => call.startsWith(`test('${id}',`)))) {
       result.add(file);
     }
   };
@@ -2211,7 +2214,7 @@ it('credits each Cart browser spec only to the deployment that drives it', () =>
     ['recovery-browser', 'journeys', 'lost-reply', 'browser'],
     ['signin-browser', 'signin', 'signin.lifecycle', 'signin'],
     ['permissions-browser', 'signin', 'retail.lost-reply-revoked', 'signin'],
-    ['w68-browser', promotionJourneys, 'voucher.code'],
+    ['w68-browser', promotionJourneys, voucherTitles[0]],
     ['buyer-browser', buyerJourneys, 'buyer.path'],
   ] as const;
   const tests = deployments.map(([, spec]) => cartSpec(spec));
@@ -2245,6 +2248,14 @@ it('credits each Cart browser spec only to the deployment that drives it', () =>
       );
     }
     expect(collect(cartSpec(spec), `test('${title}'`, "test('another.title'"), host).toEqual(new Set());
+    if (spec === promotionJourneys) {
+      expect(collect(cartSpec(spec), "test('voucher.return'", "test('another.title'"), host).toEqual(new Set());
+      for (const visit of voucherTitles) {
+        expect(collect(cartSupport(spec), `context.run('${visit}')`, "context.run('another.title')"), host).toEqual(
+          new Set(),
+        );
+      }
+    }
     if (suite !== undefined) {
       expect(
         collect(`${cartRoot}/tests/support/commerce-storefront-cart-${suite}-suite.ts`, 'yield* run', 'yield* other'),
