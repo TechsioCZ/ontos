@@ -138,12 +138,12 @@ const serve = async (page: Page, owner: Owner = newOwner()) => {
         Effect.flatMap((cart) => (Option.isSome(cart) ? Effect.succeed(cart) : answerSessionBff(asked))),
       ),
     );
-    if (Option.isNone(answered) || page.isClosed()) {
-      await route.fulfill({ status: 404 }).catch(() => {});
+    if (Option.isNone(answered)) {
+      await route.fulfill({ status: 404 });
       return;
     }
     const response = answered.value;
-    await context.addCookies(response.headers.getSetCookie().map(kept)).catch(() => {});
+    await context.addCookies(response.headers.getSetCookie().map(kept));
     const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
     await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
   });
@@ -155,9 +155,13 @@ const cookieNamed = async (page: Page, name: string) => {
   return cookies.find((cookie) => cookie.name === name);
 };
 
-test.beforeEach(({ browserName: _browser }, testInfo) => {
-  test.skip(testInfo.project.name === 'no-javascript', 'the sign-in page is a client island: it needs JavaScript');
-});
+test.skip(
+  () => test.info().project.name === 'no-javascript',
+  'the sign-in page is a client island: it needs JavaScript',
+);
+
+// Finish in-flight requests while the browser cookie jar is still available.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
 
 test('a visitor signs in on the sign-in page, adds to the cart as the customer, and signs out; the session never reaches a script', async ({
   page,

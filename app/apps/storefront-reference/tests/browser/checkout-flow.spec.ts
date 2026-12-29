@@ -113,9 +113,6 @@ const serve = async (page: Page, owner: CheckoutOwner, identity: 'customer' | 'g
         Effect.flatMap((checkout) => (Option.isSome(checkout) ? Effect.succeed(checkout) : answerCartBff(asked()))),
       ),
     );
-    if (page.isClosed()) {
-      return;
-    }
     if (Option.isNone(answered)) {
       await route.fulfill({ status: 404 });
       return;
@@ -132,19 +129,17 @@ const serve = async (page: Page, owner: CheckoutOwner, identity: 'customer' | 'g
         const flags = new Set(attributes.map((attribute) => attribute.toLowerCase()));
         return value === '' || flags.has('max-age=0')
           ? context.clearCookies({ name })
-          : context
-              .addCookies([
-                {
-                  domain: HOST,
-                  httpOnly: flags.has('httponly'),
-                  name,
-                  path: '/',
-                  sameSite: 'Lax',
-                  secure: flags.has('secure'),
-                  value,
-                },
-              ])
-              .catch(() => {});
+          : context.addCookies([
+              {
+                domain: HOST,
+                httpOnly: flags.has('httponly'),
+                name,
+                path: '/',
+                sameSite: 'Lax',
+                secure: flags.has('secure'),
+                value,
+              },
+            ]);
       }),
     );
     await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
@@ -184,9 +179,10 @@ const submissions = (world: ReturnType<typeof checkoutWorld>) =>
 const reviewButton = (page: Page) => page.getByRole('button', { name: 'Ověřit údaje a přepočítat' });
 const submitButton = (page: Page) => page.getByRole('button', { name: 'Odeslat objednávku' });
 
-test.beforeEach(({ browserName: _browser }, testInfo) => {
-  test.skip(testInfo.project.name === 'no-javascript', 'Checkout is a client island: it needs JavaScript');
-});
+test.skip(() => test.info().project.name === 'no-javascript', 'Checkout is a client island: it needs JavaScript');
+
+// Finish in-flight requests while the browser cookie jar is still available.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
 
 test('#2173 a Guest completes the form, sees 1210 + 99 = 1309 and a double click submits once', async ({ page }) => {
   const owner = newCheckoutOwner();

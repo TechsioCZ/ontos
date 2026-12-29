@@ -107,10 +107,7 @@ const serveB2b = async (page: Page, owner: Owner) => {
       return;
     }
     const response = answered.value;
-    if (page.isClosed()) {
-      return;
-    }
-    await context.addCookies(response.headers.getSetCookie().map(kept)).catch(() => {});
+    await context.addCookies(response.headers.getSetCookie().map(kept));
     const sent = Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie'));
     await route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: sent, status: response.status });
   });
@@ -120,9 +117,13 @@ const serveB2b = async (page: Page, owner: Owner) => {
 const callsOf = (calls: ReturnType<Awaited<ReturnType<typeof serveB2b>>['apiCalls']>) =>
   calls.map(({ method, url }) => `${method} ${url.pathname.replace(/^.*\/storefront\/v1/u, '')}`);
 
-test.beforeEach(({ browserName: _browser }, testInfo) => {
-  test.skip(testInfo.project.name === 'no-javascript', 'the B2B product page is a client island: it needs JavaScript');
-});
+test.skip(
+  () => test.info().project.name === 'no-javascript',
+  'the B2B product page is a client island: it needs JavaScript',
+);
+
+// Finish in-flight requests while the browser cookie jar is still available.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'wait' }));
 
 test('a Buyer sees the public price labelled as public, adds the Product, and the Cart shows it without VAT', async ({
   page,
