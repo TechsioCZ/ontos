@@ -1,5 +1,5 @@
 import { forkBackgroundWork } from '@app/core-runtime/runtime/background-work';
-import { Clock, DateTime, Duration, Effect, Layer, Option, Ref, Schedule } from 'effect';
+import { Clock, DateTime, Duration, Effect, Layer, Option, Queue, Ref } from 'effect';
 import type { Cause } from 'effect';
 
 import type { DueEnrollmentAttempt, DueEnrollmentAttemptCursor } from '../enrollment/attempts/attempt-persistence.ts';
@@ -83,6 +83,8 @@ type Continuation = typeof CommerceEnrollmentContinuation.Service;
 /** What one advance knows about the Attempt it is advancing, beyond the identity it advances. */
 interface AdvanceEntry {
   readonly attempt: ReadEnrollmentAttemptInput;
+  /** A verification wake committed state for background work that is due without the stale window. */
+  readonly dueNow?: boolean;
   /**
    * Whether the durable journal has ever named this Attempt. Only one it never named is swept on
    * the in-process budget below; for everything else the journal counts the sweeps itself.
@@ -92,6 +94,7 @@ interface AdvanceEntry {
 }
 
 interface TrackedAttempt extends AdvanceEntry {
+  readonly dueNow: boolean;
   readonly lastActivityMillis: number;
 }
 
@@ -122,6 +125,8 @@ interface CommerceEnrollmentContinuationSweeper {
   /** The runtime reads this after the same sweep, never by opening a second admission pass. */
   readonly observation: Effect.Effect<CommerceEnrollmentRecoveryObservation>;
   readonly sweep: Effect.Effect<CommerceEnrollmentContinuationSweepResult>;
+  /** Completes when an advance committed fresh background work that must not wait for the stale window. */
+  readonly wake: Effect.Effect<void>;
 }
 
 export interface CommerceEnrollmentRecoveryObservation {
@@ -149,6 +154,7 @@ type Registry = ReadonlyMap<string, TrackedAttempt>;
 interface SweeperState {
   readonly observation: Ref.Ref<CommerceEnrollmentRecoveryObservation>;
   readonly registry: Ref.Ref<Registry>;
+  readonly wake: Queue.Queue<boolean>;
 }
 
 interface DurableListing {
@@ -181,22 +187,23 @@ const withEntry = (registry: Registry, key: string, entry: TrackedAttempt): Regi
 };
 
 /** Record what one advance answered: a settled Attempt is released, every other one is kept. */
-const observe = (
+const observe = Effect.fn('EnrollmentContinuationSweeper.observe')(function* observeAdvance(
   state: SweeperState,
   entry: AdvanceEntry,
   result?: CommerceEnrollmentContinuationResult,
-): Effect.Effect<void> =>
-  Clock.currentTimeMillis.pipe(
-    Effect.flatMap((now) => {
-      const key = registryKey(entry.attempt);
-      return Ref.update(state.registry, (registry) =>
-        result !== undefined && isSettled(result)
-          ? withoutKey(registry, key)
-          : withEntry(registry, key, { ...entry, lastActivityMillis: now }),
-      );
-    }),
-    Effect.asVoid,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const key = registryKey(entry.attempt);
+  const dueNow = result?.outcome === 'HALTED' && result.halt.reason === 'VERIFICATION_ACCEPTED';
+  yield* Ref.update(state.registry, (registry) =>
+    result !== undefined && isSettled(result)
+      ? withoutKey(registry, key)
+      : withEntry(registry, key, { ...entry, dueNow, lastActivityMillis: now }),
   );
+  if (dueNow && result !== undefined && !isSettled(result)) {
+    yield* Queue.offer(state.wake, true);
+  }
+});
 
 const trackedAdvance = (
   state: SweeperState,
@@ -396,6 +403,7 @@ const dueEntries = (
     due.set(key, {
       entry: {
         attempt,
+        dueNow: tracked?.dueNow ?? false,
         journalled: true,
         lastActivityMillis: tracked?.lastActivityMillis ?? DateTime.toEpochMillis(listed.updatedAt),
         sweeps: tracked?.sweeps ?? 0,
@@ -405,7 +413,7 @@ const dueEntries = (
   }
   for (const entry of registry.values()) {
     const key = registryKey(entry.attempt);
-    if (!due.has(key) && now - entry.lastActivityMillis >= staleAfterMillis) {
+    if (!due.has(key) && (entry.dueNow || now - entry.lastActivityMillis >= staleAfterMillis)) {
       due.set(key, { entry, revision: Option.none() });
     }
   }
@@ -485,6 +493,7 @@ const sweepOnce = Effect.fn('CommerceEnrollmentContinuationSweeper.sweep')(funct
 export const commerceEnrollmentContinuationSweeperFor = Effect.fnUntraced(
   function* commerceEnrollmentContinuationSweeperFor(options: CommerceEnrollmentContinuationSweeperOptions) {
     const registry = yield* Ref.make<Registry>(new Map());
+    const wake = yield* Queue.dropping<boolean>(1);
     const observation = yield* Ref.make<CommerceEnrollmentRecoveryObservation>({
       available: false,
       lastSuccessfulSweepAt: Option.none(),
@@ -492,7 +501,7 @@ export const commerceEnrollmentContinuationSweeperFor = Effect.fnUntraced(
       retryExhaustedCount: Option.none(),
       unresolved: 0,
     });
-    const state: SweeperState = { observation, registry };
+    const state: SweeperState = { observation, registry, wake };
     const inner = options.continuation;
     const pageLimit = options.pageLimit ?? SWEEP_PAGE_LIMIT;
     const staleAfterMillis = options.staleAfterMillis ?? LEASE_WINDOW_MS;
@@ -504,6 +513,7 @@ export const commerceEnrollmentContinuationSweeperFor = Effect.fnUntraced(
       },
       observation: Ref.get(observation),
       sweep: sweepOnce(state, inner, pageLimit, staleAfterMillis),
+      wake: Queue.take(wake),
     };
     return sweeper;
   },
@@ -515,20 +525,22 @@ const hasActivity = (result: CommerceEnrollmentContinuationSweepResult): boolean
 /** The supervision loop: a tick that cannot fail, logged only when it moved something. */
 const runCommerceEnrollmentContinuationSweepLoop = (
   sweep: Effect.Effect<CommerceEnrollmentContinuationSweepResult>,
+  wake: Effect.Effect<void>,
   intervalMillis: number,
 ): Effect.Effect<void> =>
-  sweep.pipe(
-    Effect.tap((result) =>
-      hasActivity(result)
-        ? Effect.annotateLogs(Effect.logInfo('The Commerce enrollment sweep cycle completed'), {
-            released: result.released,
-            swept: result.swept,
-            tracked: result.tracked,
-          })
-        : Effect.void,
+  Effect.forever(
+    sweep.pipe(
+      Effect.tap((result) =>
+        hasActivity(result)
+          ? Effect.annotateLogs(Effect.logInfo('The Commerce enrollment sweep cycle completed'), {
+              released: result.released,
+              swept: result.swept,
+              tracked: result.tracked,
+            })
+          : Effect.void,
+      ),
+      Effect.andThen(Effect.raceFirst(Effect.sleep(Duration.millis(intervalMillis)), wake)),
     ),
-    Effect.repeat(Schedule.spaced(Duration.millis(intervalMillis))),
-    Effect.asVoid,
   );
 
 /**
@@ -547,7 +559,7 @@ export const CommerceEnrollmentSweptContinuationLive: Layer.Layer<
   Effect.gen(function* makeCommerceEnrollmentSweptContinuation() {
     const continuation = yield* CommerceEnrollmentContinuation;
     const sweeper = yield* commerceEnrollmentContinuationSweeperFor({ continuation });
-    yield* forkBackgroundWork(runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, LEASE_WINDOW_MS));
+    yield* forkBackgroundWork(runCommerceEnrollmentContinuationSweepLoop(sweeper.sweep, sweeper.wake, LEASE_WINDOW_MS));
     return sweeper.continuation;
   }),
 );

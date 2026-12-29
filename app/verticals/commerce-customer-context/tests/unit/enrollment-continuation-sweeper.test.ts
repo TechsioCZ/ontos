@@ -190,6 +190,54 @@ const attemptFor = (): ReadEnrollmentAttemptInput => ({
   tenantId: tenantId(randomUUID()),
 });
 
+it.effect('sweeps verified work immediately without waiting for the stale window', () =>
+  Effect.gen(function* immediateVerifiedSweep() {
+    const attempt: ReadEnrollmentAttemptInput = {
+      portalEnrollmentAttemptId: attemptId(randomUUID()),
+      tenantId: tenantId(randomUUID()),
+    };
+    const advanced = yield* Ref.make<readonly string[]>([]);
+    const pass: CommerceEnrollmentContinuationSweepPass = {
+      advance: (input) =>
+        Ref.modify(advanced, (calls) => {
+          const next = [...calls, input.portalEnrollmentAttemptId];
+          return [
+            calls.length === 0
+              ? {
+                  halt: { reason: 'VERIFICATION_ACCEPTED' as const, transition: Option.none() },
+                  outcome: 'HALTED' as const,
+                }
+              : { outcome: 'COMPLETE' as const },
+            next,
+          ] as const;
+        }),
+      claimSweep: () => Effect.die('Immediate registry work must not spend the durable sweep budget'),
+      compositionRevision: ORIGINAL_COMPOSITION_REVISION,
+      listDue: () => Effect.succeed([]),
+    };
+    const service: CommerceEnrollmentContinuationService = {
+      advance: pass.advance,
+      openSweepPass: Effect.succeed(pass),
+    };
+    const sweeper = yield* commerceEnrollmentContinuationSweeperFor({
+      continuation: service,
+      staleAfterMillis: 60_000,
+    });
+
+    expect(yield* sweeper.continuation.advance(attempt, { yieldAfterVerification: true })).toMatchObject({
+      halt: { reason: 'VERIFICATION_ACCEPTED' },
+      outcome: 'HALTED',
+    });
+    expect(yield* Effect.raceFirst(sweeper.wake, Effect.never)).toBe(true);
+    const sweep = yield* sweeper.sweep;
+    expect(sweep).toMatchObject({ released: 0, swept: 1, tracked: 0 });
+    expect(yield* Ref.get(advanced)).toStrictEqual([
+      attempt.portalEnrollmentAttemptId,
+      attempt.portalEnrollmentAttemptId,
+    ]);
+  }),
+);
+
 it.effect('reads past a whole page of Attempts an earlier budget gave up on', () =>
   Effect.gen(function* pagesPastExhaustedAttempts() {
     const [older, oldest, fresh] = [attemptFor(), attemptFor(), attemptFor()];
