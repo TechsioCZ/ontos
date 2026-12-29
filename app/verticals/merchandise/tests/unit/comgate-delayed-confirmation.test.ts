@@ -117,3 +117,70 @@ it.effect('a delayed Comgate success settles the frozen order after a retry, not
     expect(closed.storefrontOrder?.issues).toMatchObject([{ code: 'ORDER_ALREADY_PAID' }]);
   }),
 );
+
+it.effect('a verified payment after cancellation is recorded for accounting once, never as a sale', () =>
+  Effect.gen(function* refundAfterCancellation() {
+    const state = yield* placed;
+    const order = EffectArray.getUnsafe(state.orders, 0);
+    const command = {
+      _tag: 'RecordStorefrontPayment',
+      orderId: order.id,
+      outcome: 'PAID',
+      provider: 'COMGATE',
+      providerRef: 'CG-LATE',
+    } as const;
+    const pending = yield* apply(state, { ...command, outcome: 'PENDING' }, 'reserve');
+    const cancelled = yield* apply(
+      pending.state,
+      { _tag: 'ChangeOrderStatus', id: order.id, status: 'CANCELLED' },
+      'cancel',
+    );
+    const original = EffectArray.getUnsafe(cancelled.state.orders, 0);
+    const late = yield* apply(cancelled.state, command, 'paid-after-cancel');
+    expect(late.storefrontOrder).toEqual({
+      issues: [],
+      lines: [],
+      orderId: order.id,
+      outcome: 'PAYMENT_RECORDED',
+      status: 'CANCELLED',
+    });
+    const stored = Schema.decodeUnknownSync(StoredOrderSchema)(
+      Schema.encodeSync(StoredOrderSchema)(EffectArray.getUnsafe(late.state.orders, 0)),
+    );
+    expect(stored.status).toBe('CANCELLED');
+    expect(stored.payment).toEqual(original.payment);
+    expect(stored.history).toEqual(original.history);
+    expect(stored.totalMinor).toBe(order.totalMinor);
+    expect(late.state.movements).toEqual(cancelled.state.movements);
+    expect(stored.comgateAttempts).toEqual([
+      {
+        currency: 'CZK',
+        paidAfterCancellationAt: DateTime.makeUnsafe('2026-10-19T10:00:00Z'),
+        providerRef: 'CG-LATE',
+        status: 'PAID',
+        totalMinor: order.totalMinor,
+      },
+    ]);
+    expect(notificationPayment(stored, 'CG-LATE')).toMatchObject({ providerRef: 'CG-LATE', status: 'PAID' });
+    expect(notificationPayment(stored, 'other')).toBeNull();
+    const replay = yield* apply(late.state, command, 'replay');
+    expect(replay.state).toBe(late.state);
+    expect(replay.storefrontOrder).toEqual(late.storefrontOrder);
+    const cleanup = yield* apply(
+      late.state,
+      { _tag: 'RemoveDemoOrder', id: order.id, reason: 'Clean up demonstration' },
+      'cleanup',
+    ).pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(cleanup)).toBe(true);
+    const foreign = yield* apply(cancelled.state, { ...command, providerRef: 'other' }, 'foreign').pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(foreign)).toBe(true);
+    const notRegistered = yield* apply(
+      state,
+      { _tag: 'ChangeOrderStatus', id: order.id, status: 'CANCELLED' },
+      'no-attempt',
+    );
+    const refused = yield* apply(notRegistered.state, command, 'not-registered');
+    expect(refused.state).toBe(notRegistered.state);
+    expect(refused.storefrontOrder?.issues).toMatchObject([{ code: 'ORDER_NOT_PAYABLE' }]);
+  }),
+);

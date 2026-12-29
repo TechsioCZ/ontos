@@ -7,7 +7,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MOVEMENT_PAGE_LIMIT, StoredOrderSchema } from '../../shared/apis/records.ts';
-import { notificationPayment } from './comgate-attempts.ts';
+import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
 import type {
   CategoryTrail,
   LedgerMovement,
@@ -1616,9 +1616,13 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
   );
   const total = asked ? (result[0]?.total ?? 0) : undefined;
   const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
-  const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
-    concurrency: 1,
-  }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
+  const decoded = yield* Effect.forEach(
+    rows,
+    (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(Effect.map(staffOrderOf)),
+    {
+      concurrency: 1,
+    },
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
   const answer: StaffOrderPage = { orders: decoded, total };
   return answer;
 });

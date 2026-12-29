@@ -183,6 +183,8 @@
           "address": "Adresa",
           "recipient": "Příjemce",
           "sameAsBilling": "Shodná s fakturační adresou",
+          "refundReview": "Úhrada po stornu",
+          "refundPayment": "Předat účetní k vrácení: Comgate potvrdila po stornu platbu {{amount}} ({{reference}}, {{at}}). Neexpedovat.",
           "paymentReference": "Reference platby: {{reference}}",
           "payment": "Platba",
           "paymentStatus": {

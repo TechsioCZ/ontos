@@ -183,6 +183,8 @@
           "address": "Address",
           "recipient": "Recipient",
           "sameAsBilling": "Same as billing address",
+          "refundReview": "Paid after cancellation",
+          "refundPayment": "Refer to accounting for a refund: Comgate confirmed {{amount}} after cancellation ({{reference}}, {{at}}). Do not ship.",
           "paymentReference": "Payment reference: {{reference}}",
           "payment": "Payment",
           "paymentStatus": {

@@ -13,6 +13,7 @@ import { merchandiseRelations, orders } from '../../src/database/schema.ts';
 import {
   orderExportPage,
   orderPage,
+  storefrontCustomerOrders,
   storefrontPaymentOrder,
   storefrontProducts,
 } from '../../src/services/merchandise-queries.ts';
@@ -511,3 +512,43 @@ it.live('an export page read while an order is added neither skips nor repeats a
     }),
   ),
 );
+
+it.live('only staff see the accounting handoff; cancelled late payments never appear in a new export', () => {
+  const state = decodeState({
+    movements: [],
+    orders: [
+      {
+        ...document('gateway-cancelled', 'OBJ-2026-0256', 'CANCELLED'),
+        comgateAttempts: [
+          { currency: 'CZK', paidAfterCancellationAt: at, providerRef: 'CG-1', status: 'PAID', totalMinor: 2420 },
+          { currency: 'CZK', providerRef: 'CG-2', status: 'PENDING', totalMinor: 2420 },
+        ],
+        customerAccountId: 'customer-1',
+        payment: {
+          label: 'Kartou',
+          method: 'ONLINE_GATEWAY',
+          priceMinor: 0,
+          provider: 'COMGATE',
+          providerRef: 'CG-2',
+          status: 'PENDING',
+        },
+      },
+    ],
+    products: [],
+  });
+  return withMerchandise(state, ({ db, scope }) =>
+    Effect.gen(function* cancelledPayment() {
+      const staff = yield* orderPage(db, scope, view({ orderStatus: 'CANCELLED' }));
+      expect(staff.orders).toHaveLength(1);
+      expect(staff.orders[0]?.paymentsAfterCancellation).toEqual([
+        { currency: 'CZK', paidAt: DateTime.makeUnsafe(at), providerRef: 'CG-1', totalMinor: 2420 },
+      ]);
+      expect(staff.orders[0]).not.toHaveProperty('comgateAttempts');
+      const customer = yield* storefrontCustomerOrders(db, scope, { customerAccountId: 'customer-1' });
+      expect(customer.orders).toHaveLength(1);
+      expect(customer.orders[0]).not.toHaveProperty('paymentsAfterCancellation');
+      expect(customer.orders[0]).not.toHaveProperty('comgateAttempts');
+      expect(yield* exportSummary(db, scope, { orderId: 'gateway-cancelled' })).toEqual({ ids: [], total: 0 });
+    }),
+  );
+});

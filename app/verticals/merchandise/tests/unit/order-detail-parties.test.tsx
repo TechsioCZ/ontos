@@ -157,3 +157,29 @@ it.live('shows each quantity in its unit and the card payment reference', () =>
     expect(text()).toContain('mock-5ff27fde-c381-2755-d99a-e1a17e27f55c');
   }).pipe(Effect.provide(network)),
 );
+
+it.live('shows the amount and reference for accounting when payment reached a cancelled order', () =>
+  Effect.gen(function* paidAfterCancellation() {
+    const order = storefrontOrder(billingAddress);
+    const review = {
+      ...order,
+      payment: {
+        label: 'Kartou',
+        method: 'ONLINE_GATEWAY',
+        priceMinor: 0,
+        provider: 'COMGATE',
+        providerRef: 'CG-2',
+        status: 'PENDING',
+      },
+      paymentsAfterCancellation: [
+        { currency: 'CZK', paidAt: order.createdAt, providerRef: 'CG-LATE', totalMinor: 77_092 },
+      ],
+      status: 'CANCELLED',
+    } as const;
+    yield* mountDetail(review);
+    expect(text()).toContain('Předat účetní k vrácení');
+    expect(text()).toContain('CG-LATE');
+    expect(text()).toContain('770,92');
+    expect(text()).not.toContain('Čeká na zaplacení');
+  }).pipe(Effect.provide(network)),
+);

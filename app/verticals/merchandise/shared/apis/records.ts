@@ -279,15 +279,30 @@ export const RecordsViewSchema = Schema.Struct({
 });
 export type RecordsView = typeof RecordsViewSchema.Type;
 
+const comgateAmountFields = {
+  currency: MarketCurrencySchema,
+  providerRef: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{1,64}$/u)),
+  totalMinor: MinorAmountSchema,
+};
+
+/** A verified receipt for accounting, not an instruction to ship or a claim that a refund was issued. */
+const StaffOrderSchema = Schema.Struct({
+  ...OrderSchema.fields,
+  paymentsAfterCancellation: Schema.Struct({ ...comgateAmountFields, paidAt: Schema.DateTimeUtcFromString }).pipe(
+    Schema.Array,
+    Schema.optionalKey,
+  ),
+});
+export type StaffOrder = typeof StaffOrderSchema.Type;
+
 /** Placement identity and gateway attempts never enter the public order, exports or approval snapshots. */
 export const StoredOrderSchema = Schema.Struct({
   ...OrderSchema.fields,
   checkoutFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   comgateAttempts: Schema.Struct({
-    currency: MarketCurrencySchema,
-    providerRef: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{1,64}$/u)),
+    ...comgateAmountFields,
+    paidAfterCancellationAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     status: StorefrontPaymentOutcomeSchema,
-    totalMinor: MinorAmountSchema,
   }).pipe(Schema.Array, Schema.optionalKey),
 });
 export type StoredOrder = typeof StoredOrderSchema.Type;
@@ -375,7 +390,7 @@ export const RecordsResponseSchema = Schema.Struct({
   movements: Schema.Array(LedgerMovementSchema),
   /** Staff reads with `productId`: the product has movements older than the returned ones. */
   hasOlderMovements: Schema.optionalKey(Schema.Boolean),
-  orders: Schema.Array(OrderSchema),
+  orders: Schema.Array(StaffOrderSchema),
   products: Schema.Array(ProductRecordSchema),
   /** Product reads (staff or storefront): the offset of the next page of products, when products remain after it. */
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

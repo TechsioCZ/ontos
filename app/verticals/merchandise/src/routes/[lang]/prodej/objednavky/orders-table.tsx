@@ -3,7 +3,7 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import type { ColumnDef, DataTableTranslations } from '@techsio/ui-kit/organisms/data-table';
 import { formatDateTime, formatNumber, StatusBadge, dataTableRowLabels } from '@app/admin-ui';
 import { DateTime } from 'effect';
-import type { Order } from '../../../../../shared/apis/records.ts';
+import type { StaffOrder } from '../../../../../shared/apis/records.ts';
 import { TagsCell } from '../../../../list-cells.tsx';
 import { formatOrderTotal } from '../../../../list-format.ts';
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -25,7 +25,7 @@ export const ordersColumns = (
   customers: CustomerDirectory,
   tagsOf: TagsOf,
   erpReporting: boolean,
-): ColumnDef<Order>[] => [
+): ColumnDef<StaffOrder>[] => [
   {
     accessorKey: 'number',
     cell: (info) => <span className="whitespace-nowrap font-medium">{info.getValue<string>()}</span>,
@@ -88,8 +88,13 @@ export const ordersColumns = (
   {
     accessorKey: 'status',
     cell: (info) => (
-      <span className="whitespace-nowrap">
+      <span className="flex flex-col items-start gap-50 whitespace-nowrap">
         <StatusBadge kind="order" value={info.getValue<string>()} />
+        {info.row.original.paymentsAfterCancellation !== undefined && (
+          <Badge severity="warning" size="sm">
+            {t(key('detail.refundReview'))}
+          </Badge>
+        )}
       </span>
     ),
     header: t(key('columns.status')),
@@ -107,7 +112,7 @@ export const ordersColumns = (
           header: t(key('columns.erpImport')),
           id: 'erpImport',
           meta: { width: 170 },
-        } satisfies ColumnDef<Order>,
+        } satisfies ColumnDef<StaffOrder>,
       ]
     : []),
   ...(tagsOf === null
@@ -119,7 +124,7 @@ export const ordersColumns = (
           header: t(key('columns.tags')),
           id: 'tags',
           meta: { width: 190 },
-        } satisfies ColumnDef<Order>,
+        } satisfies ColumnDef<StaffOrder>,
       ]),
 ];
 

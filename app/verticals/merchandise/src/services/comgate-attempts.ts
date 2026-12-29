@@ -1,6 +1,6 @@
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RecordStorefrontPaymentCommand } from '@app/merchandise-storefront-contracts/storefront-order';
-import type { StoredOrder } from '../../shared/apis/records.ts';
+import type { StaffOrder, StoredOrder } from '../../shared/apis/records.ts';
 
 type Attempt = NonNullable<StoredOrder['comgateAttempts']>[number];
 
@@ -14,6 +14,9 @@ export const acceptsComgateRecord = (order: StoredOrder, { outcome, providerRef 
   const previous = order.comgateAttempts?.find((attempt) => attempt.providerRef === providerRef);
   if (previous !== undefined && !matchesAmount(order, previous)) {
     return false;
+  }
+  if (previous?.paidAfterCancellationAt !== undefined) {
+    return outcome === 'PAID';
   }
   if (active?.providerRef === undefined) {
     return previous === undefined;
@@ -54,6 +57,9 @@ export const notificationPayment = (order: StoredOrder, providerRef: string | un
   if (prior !== undefined && !matchesAmount(order, prior)) {
     return null;
   }
+  if (prior?.paidAfterCancellationAt !== undefined && prior.status === 'PAID') {
+    return { ...active, providerRef, status: prior.status };
+  }
   if (active.providerRef === providerRef) {
     return active;
   }
@@ -65,4 +71,48 @@ export const notificationPayment = (order: StoredOrder, providerRef: string | un
     return null;
   }
   return { ...active, providerRef, status: prior.status };
+};
+
+/** Record a confirmed receipt against the registered attempt only. The cancelled order stays unpaid and closed. */
+export const paymentAfterCancellation = (
+  order: StoredOrder,
+  command: RecordStorefrontPaymentCommand,
+  now: StoredOrder['updatedAt'],
+): StoredOrder | undefined => {
+  if (order.status !== 'CANCELLED' || command.provider !== 'COMGATE' || command.outcome !== 'PAID') {
+    return undefined;
+  }
+  const attempts = order.comgateAttempts ?? [];
+  const paid = attempts.find((attempt) => attempt.providerRef === command.providerRef);
+  if (paid === undefined || !matchesAmount(order, paid)) {
+    return undefined;
+  }
+  if (paid.paidAfterCancellationAt !== undefined) {
+    return order;
+  }
+  return {
+    ...order,
+    comgateAttempts: attempts.map((attempt) =>
+      attempt === paid ? { ...attempt, paidAfterCancellationAt: now, status: command.outcome } : attempt,
+    ),
+    updatedAt: now,
+  };
+};
+
+/** Only the staff read projects an accounting handoff. No placement identity or attempt list leaves the owner. */
+export const staffOrderOf = ({
+  checkoutFingerprint: _fingerprint,
+  comgateAttempts,
+  ...order
+}: StoredOrder): StaffOrder => {
+  if (order.status !== 'CANCELLED' || comgateAttempts === undefined) {
+    return order;
+  }
+  const paymentsAfterCancellation = comgateAttempts.flatMap(
+    ({ currency, paidAfterCancellationAt, providerRef, status, totalMinor }) =>
+      paidAfterCancellationAt === undefined || status !== 'PAID'
+        ? []
+        : [{ currency, paidAt: paidAfterCancellationAt, providerRef, totalMinor }],
+  );
+  return paymentsAfterCancellation.length === 0 ? order : { ...order, paymentsAfterCancellation };
 };
