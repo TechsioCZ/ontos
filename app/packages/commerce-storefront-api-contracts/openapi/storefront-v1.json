@@ -39035,6 +39035,90 @@
                         "carrierTrackingAvailable": {
                           "type": "boolean"
                         },
+                        "parcelTariffs": {
+                          "type": "object",
+                          "properties": {
+                            "DPD": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "PPL": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "DPD",
+                            "PPL"
+                          ],
+                          "additionalProperties": false
+                        },
                         "paymentAvailable": {
                           "type": "boolean"
                         },
@@ -39099,6 +39183,31 @@
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
+                              },
+                              "pickupBranches": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "type": "string",
+                                      "enum": [
+                                        "001",
+                                        "011",
+                                        "006"
+                                      ]
+                                    },
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "priceMinor": {
                                 "type": "integer",
@@ -39789,10 +39898,24 @@
                                   "OSOBNI_ODBER"
                                 ]
                               },
+                              "pickupBranch": {
+                                "type": "string",
+                                "enum": [
+                                  "001",
+                                  "011",
+                                  "006"
+                                ]
+                              },
                               "priceMinor": {
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "requiresReview": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               },
                               "vatRate": {
                                 "type": "integer",
@@ -39807,6 +39930,9 @@
                               "vatRate"
                             ],
                             "additionalProperties": false
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           },
                           "status": {
                             "type": "string",
@@ -42298,6 +42424,10 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 80
+                              },
+                              "providerRef": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~-]{1,64}$"
                               }
                             },
                             "required": [
@@ -42591,6 +42721,90 @@
                         "carrierTrackingAvailable": {
                           "type": "boolean"
                         },
+                        "parcelTariffs": {
+                          "type": "object",
+                          "properties": {
+                            "DPD": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "PPL": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "DPD",
+                            "PPL"
+                          ],
+                          "additionalProperties": false
+                        },
                         "paymentAvailable": {
                           "type": "boolean"
                         },
@@ -42655,6 +42869,31 @@
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
+                              },
+                              "pickupBranches": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "type": "string",
+                                      "enum": [
+                                        "001",
+                                        "011",
+                                        "006"
+                                      ]
+                                    },
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "priceMinor": {
                                 "type": "integer",
@@ -43337,10 +43576,24 @@
                                   "OSOBNI_ODBER"
                                 ]
                               },
+                              "pickupBranch": {
+                                "type": "string",
+                                "enum": [
+                                  "001",
+                                  "011",
+                                  "006"
+                                ]
+                              },
                               "priceMinor": {
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "requiresReview": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               },
                               "vatRate": {
                                 "type": "integer",
@@ -43355,6 +43608,9 @@
                               "vatRate"
                             ],
                             "additionalProperties": false
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           },
                           "status": {
                             "type": "string",
@@ -45834,6 +46090,10 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 80
+                              },
+                              "providerRef": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~-]{1,64}$"
                               }
                             },
                             "required": [
@@ -46857,6 +47117,10 @@
                                           "imageSrc": {
                                             "type": "string"
                                           },
+                                          "lengthMm": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
                                           "minimumQuantity": {
                                             "type": "number",
                                             "exclusiveMinimum": 0
@@ -46864,10 +47128,18 @@
                                           "name": {
                                             "type": "string"
                                           },
+                                          "parcelWeightGrams": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
                                           "priceExcludingVatMinor": {
                                             "type": "integer",
                                             "minimum": 0,
                                             "maximum": 9007199254740991
+                                          },
+                                          "priceGroupStamp": {
+                                            "type": "string",
+                                            "pattern": "^[a-f0-9]{64}$"
                                           },
                                           "priceMinor": {
                                             "type": "integer",
@@ -47154,6 +47426,10 @@
                                         "imageSrc": {
                                           "type": "string"
                                         },
+                                        "lengthMm": {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
                                         "minimumQuantity": {
                                           "type": "number",
                                           "exclusiveMinimum": 0
@@ -47161,10 +47437,18 @@
                                         "name": {
                                           "type": "string"
                                         },
+                                        "parcelWeightGrams": {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
                                         "priceExcludingVatMinor": {
                                           "type": "integer",
                                           "minimum": 0,
                                           "maximum": 9007199254740991
+                                        },
+                                        "priceGroupStamp": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
                                         },
                                         "priceMinor": {
                                           "type": "integer",
@@ -47986,6 +48270,10 @@
                                             "imageSrc": {
                                               "type": "string"
                                             },
+                                            "lengthMm": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
                                             "minimumQuantity": {
                                               "type": "number",
                                               "exclusiveMinimum": 0
@@ -47993,10 +48281,18 @@
                                             "name": {
                                               "type": "string"
                                             },
+                                            "parcelWeightGrams": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
                                             "priceExcludingVatMinor": {
                                               "type": "integer",
                                               "minimum": 0,
                                               "maximum": 9007199254740991
+                                            },
+                                            "priceGroupStamp": {
+                                              "type": "string",
+                                              "pattern": "^[a-f0-9]{64}$"
                                             },
                                             "priceMinor": {
                                               "type": "integer",
@@ -48283,6 +48579,10 @@
                                           "imageSrc": {
                                             "type": "string"
                                           },
+                                          "lengthMm": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
                                           "minimumQuantity": {
                                             "type": "number",
                                             "exclusiveMinimum": 0
@@ -48290,10 +48590,18 @@
                                           "name": {
                                             "type": "string"
                                           },
+                                          "parcelWeightGrams": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
                                           "priceExcludingVatMinor": {
                                             "type": "integer",
                                             "minimum": 0,
                                             "maximum": 9007199254740991
+                                          },
+                                          "priceGroupStamp": {
+                                            "type": "string",
+                                            "pattern": "^[a-f0-9]{64}$"
                                           },
                                           "priceMinor": {
                                             "type": "integer",
@@ -48736,6 +49044,90 @@
                         "carrierTrackingAvailable": {
                           "type": "boolean"
                         },
+                        "parcelTariffs": {
+                          "type": "object",
+                          "properties": {
+                            "DPD": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "PPL": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "DPD",
+                            "PPL"
+                          ],
+                          "additionalProperties": false
+                        },
                         "paymentAvailable": {
                           "type": "boolean"
                         },
@@ -48800,6 +49192,31 @@
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
+                              },
+                              "pickupBranches": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "type": "string",
+                                      "enum": [
+                                        "001",
+                                        "011",
+                                        "006"
+                                      ]
+                                    },
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "priceMinor": {
                                 "type": "integer",
@@ -49490,10 +49907,24 @@
                                   "OSOBNI_ODBER"
                                 ]
                               },
+                              "pickupBranch": {
+                                "type": "string",
+                                "enum": [
+                                  "001",
+                                  "011",
+                                  "006"
+                                ]
+                              },
                               "priceMinor": {
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "requiresReview": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               },
                               "vatRate": {
                                 "type": "integer",
@@ -49508,6 +49939,9 @@
                               "vatRate"
                             ],
                             "additionalProperties": false
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           },
                           "status": {
                             "type": "string",
@@ -52076,6 +52510,90 @@
                         "carrierTrackingAvailable": {
                           "type": "boolean"
                         },
+                        "parcelTariffs": {
+                          "type": "object",
+                          "properties": {
+                            "DPD": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "PPL": {
+                              "type": "object",
+                              "properties": {
+                                "codMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "freeFromMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "grossPriceMinor": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 1000000000
+                                },
+                                "maxLengthCm": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "maxWeightGrams": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                }
+                              },
+                              "required": [
+                                "codMinor",
+                                "freeFromMinor",
+                                "grossPriceMinor",
+                                "maxLengthCm"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "DPD",
+                            "PPL"
+                          ],
+                          "additionalProperties": false
+                        },
                         "paymentAvailable": {
                           "type": "boolean"
                         },
@@ -52140,6 +52658,31 @@
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
+                              },
+                              "pickupBranches": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "code": {
+                                      "type": "string",
+                                      "enum": [
+                                        "001",
+                                        "011",
+                                        "006"
+                                      ]
+                                    },
+                                    "title": {
+                                      "type": "string",
+                                      "minLength": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "code",
+                                    "title"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               },
                               "priceMinor": {
                                 "type": "integer",
@@ -52822,10 +53365,24 @@
                                   "OSOBNI_ODBER"
                                 ]
                               },
+                              "pickupBranch": {
+                                "type": "string",
+                                "enum": [
+                                  "001",
+                                  "011",
+                                  "006"
+                                ]
+                              },
                               "priceMinor": {
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "requiresReview": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               },
                               "vatRate": {
                                 "type": "integer",
@@ -52840,6 +53397,9 @@
                               "vatRate"
                             ],
                             "additionalProperties": false
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           },
                           "status": {
                             "type": "string",
@@ -56157,6 +56717,14 @@
                               "ONLINE_GATEWAY"
                             ]
                           },
+                          "pickupBranch": {
+                            "type": "string",
+                            "enum": [
+                              "001",
+                              "011",
+                              "006"
+                            ]
+                          },
                           "shippingMethod": {
                             "type": "string",
                             "enum": [
@@ -56167,6 +56735,9 @@
                               "CESKA_POSTA",
                               "OSOBNI_ODBER"
                             ]
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -57349,6 +57920,14 @@
                               "ONLINE_GATEWAY"
                             ]
                           },
+                          "pickupBranch": {
+                            "type": "string",
+                            "enum": [
+                              "001",
+                              "011",
+                              "006"
+                            ]
+                          },
                           "shippingMethod": {
                             "type": "string",
                             "enum": [
@@ -57359,6 +57938,9 @@
                               "CESKA_POSTA",
                               "OSOBNI_ODBER"
                             ]
+                          },
+                          "shipTogether": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

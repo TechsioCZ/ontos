@@ -17770,6 +17770,11 @@
           "required": true,
           "type": "string"
         },
+        "200.collection.carts[].cart.lines[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.collection.carts[].cart.lines[].minimumQuantity": {
           "enum": [],
           "required": true,
@@ -17780,10 +17785,20 @@
           "required": true,
           "type": "string"
         },
+        "200.collection.carts[].cart.lines[].parcelWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.collection.carts[].cart.lines[].priceExcludingVatMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.collection.carts[].cart.lines[].priceGroupStamp": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.collection.carts[].cart.lines[].priceMinor": {
           "enum": [],
@@ -18100,6 +18115,71 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.parcelTariffs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.PPL.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.checkout.paymentAvailable": {
           "enum": [],
           "required": true,
@@ -18171,6 +18251,30 @@
             "TOPTRANS",
             "ZASILKOVNA"
           ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].code": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].title": {
+          "enum": [],
           "required": true,
           "type": "string"
         },
@@ -18958,15 +19062,36 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].shipping.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].shipping.priceMinor": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
+        "200.orders[].shipping.requiresReview": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.orders[].shipping.vatRate": {
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.orders[].shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orders[].status": {
           "enum": [
@@ -21156,6 +21281,71 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.parcelTariffs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.PPL.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.checkout.paymentAvailable": {
           "enum": [],
           "required": true,
@@ -21227,6 +21417,30 @@
             "TOPTRANS",
             "ZASILKOVNA"
           ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].code": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].title": {
+          "enum": [],
           "required": true,
           "type": "string"
         },
@@ -22006,15 +22220,36 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].shipping.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].shipping.priceMinor": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
+        "200.orders[].shipping.requiresReview": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.orders[].shipping.vatRate": {
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.orders[].shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orders[].status": {
           "enum": [
@@ -24365,6 +24600,11 @@
           "required": false,
           "type": "string"
         },
+        "body.view.storefrontPaymentOrder.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
@@ -24555,6 +24795,71 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.parcelTariffs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.PPL.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.checkout.paymentAvailable": {
           "enum": [],
           "required": true,
@@ -24626,6 +24931,30 @@
             "TOPTRANS",
             "ZASILKOVNA"
           ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].code": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].title": {
+          "enum": [],
           "required": true,
           "type": "string"
         },
@@ -25413,15 +25742,36 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].shipping.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].shipping.priceMinor": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
+        "200.orders[].shipping.requiresReview": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.orders[].shipping.vatRate": {
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.orders[].shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orders[].status": {
           "enum": [
@@ -27628,6 +27978,11 @@
           "required": false,
           "type": "string"
         },
+        "body.view.storefrontPaymentOrder.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
@@ -27818,6 +28173,71 @@
           "required": true,
           "type": "boolean"
         },
+        "200.checkout.parcelTariffs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.DPD.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.DPD.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.parcelTariffs.PPL.codMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.freeFromMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.grossPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxLengthCm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.maxWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.checkout.paymentAvailable": {
           "enum": [],
           "required": true,
@@ -27889,6 +28309,30 @@
             "TOPTRANS",
             "ZASILKOVNA"
           ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].code": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.checkout.shippingMethods[].pickupBranches[].title": {
+          "enum": [],
           "required": true,
           "type": "string"
         },
@@ -28668,15 +29112,36 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].shipping.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].shipping.priceMinor": {
           "enum": [],
           "required": true,
           "type": "integer"
         },
+        "200.orders[].shipping.requiresReview": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.orders[].shipping.vatRate": {
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.orders[].shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orders[].status": {
           "enum": [
@@ -30982,6 +31447,15 @@
           "required": false,
           "type": "string"
         },
+        "body.command.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "body.command.provider": {
           "enum": [
             "COMGATE",
@@ -31006,6 +31480,11 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "body.command.shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "body.expectedRevision": {
           "enum": [],
@@ -31806,6 +32285,15 @@
           "required": false,
           "type": "string"
         },
+        "body.command.pickupBranch": {
+          "enum": [
+            "001",
+            "006",
+            "011"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "body.command.provider": {
           "enum": [
             "COMGATE",
@@ -31830,6 +32318,11 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "body.command.shipTogether": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "body.expectedRevision": {
           "enum": [],
@@ -32493,6 +32986,11 @@
           "required": true,
           "type": "string"
         },
+        "body.command.collection.carts[].cart.lines[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "body.command.collection.carts[].cart.lines[].minimumQuantity": {
           "enum": [],
           "required": true,
@@ -32503,10 +33001,20 @@
           "required": true,
           "type": "string"
         },
+        "body.command.collection.carts[].cart.lines[].parcelWeightGrams": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "body.command.collection.carts[].cart.lines[].priceExcludingVatMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "body.command.collection.carts[].cart.lines[].priceGroupStamp": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "body.command.collection.carts[].cart.lines[].priceMinor": {
           "enum": [],

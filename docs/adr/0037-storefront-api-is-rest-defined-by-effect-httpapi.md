@@ -524,6 +524,23 @@ These questions do not grant purchase authority, reserve stock or supply an Orde
 at ten seconds per question. Batch by owner, not one call per Variant. Registry admission counts towards the
 four owner attempts for each facts, grouping or stock page and the nine attempts for a personal price page.
 
+## Amendment, 29 December 2026: AKROS checkout on the demo branch
+
+**Scope.** The AKROS acceptance criteria for pricing, delivery and payment (§§9, 15–19) require the following
+optional fields on the existing demo Merchandise and Orders operations. This is a demo-branch contract, not a
+change to the main branch's published interface or authorization to switch a live shop. No route, required
+field, status, header or error code changes.
+
+- The `records` and `customer-orders` answers, including their currency-aware versions, can carry the offered
+  `parcelTariffs` and `pickupBranches`. An order can retain a `pickupBranch`, a shipment `requiresReview`
+  flag and the customer's `shipTogether` instruction. Both `place` operations accept the branch and delivery
+  instruction. The owner checks the offered branch, carrier availability and charges at placement.
+- `customer-carts` and `save-carts` can retain `lengthMm`, `parcelWeightGrams` and `priceGroupStamp` per line.
+  They are not order claims: the server requotes from current item measurements and customer pricing.
+- A `storefrontPaymentOrder` lookup on either `records` operation can identify the transaction by `providerRef`
+  as well as the order number. A previous attempt must belong to that order and match its currency and amount.
+  The private attempt history is not part of the answer. A lookup never confirms payment.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it
