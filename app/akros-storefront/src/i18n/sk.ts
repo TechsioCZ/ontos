@@ -526,12 +526,13 @@ export const sk: Dictionary = {
     passwordResetTitle: "Nové heslo",
     passwordWithHint: "Heslo (minimálne 12 znakov)",
     phone: "Telefónne číslo",
+    phoneRequired: "Vyplňte telefónne číslo.",
     registrationAccepted:
       "Registrácia bola prijatá. Potvrďte svoj e-mail odkazom v doručenej správe. Prihlásenie bude dostupné po overení e-mailu. Po prihlásení môžete skontrolovať stav a obnoviť rozpracovanú registráciu.",
     registrationFailed: "Registrácia sa nepodarila.",
     registrationHeading: "Registrácia nového zákazníka",
     registrationIntro:
-      "Vytvorte si zákaznícky účet. Ak nakupujete na firmu, zaškrtnite B2B registráciu a doplňte názov firmy a IČO.",
+      "Vytvorte si zákaznícky účet. Ak nakupujete na firmu, zaškrtnite B2B registráciu a doplňte telefónne číslo, názov firmy a IČO.",
     registrationNotAccepted: "Registrácia nebola prijatá.",
     registrationTitle: "Registrácia",
     rememberMe: "Zapamätať si ma",
