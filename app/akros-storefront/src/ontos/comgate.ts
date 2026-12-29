@@ -43,10 +43,9 @@ const TRANS_ID = /^[A-Za-z0-9._~-]{1,64}$/u;
 export type ComgateOutcome = "PAID" | "CANCELLED" | "PENDING" | "FAILED";
 
 /**
- * Comgate status -> OntOS outcome. PENDING and AUTHORIZED are still open; every status not listed here is FAILED, so
- * an unknown status never reads as paid.
+ * Only an explicit failure ends an attempt. An unknown status must not authorize a retry or a change to COD.
  */
-export const mapComgateStatus = (status: string): ComgateOutcome => {
+export const mapComgateStatus = (status: string): ComgateOutcome | undefined => {
   switch (status) {
     case "PAID": {
       return "PAID";
@@ -58,8 +57,11 @@ export const mapComgateStatus = (status: string): ComgateOutcome => {
     case "AUTHORIZED": {
       return "PENDING";
     }
-    default: {
+    case "FAILED": {
       return "FAILED";
+    }
+    default: {
+      return undefined;
     }
   }
 };
@@ -321,7 +323,7 @@ export type ComgateVerdict =
   | { readonly _tag: "OUTCOME"; readonly outcome: ComgateOutcome }
   | {
       readonly _tag: "MISMATCH";
-      readonly reason: "TRANSACTION" | "ORDER" | "MERCHANT" | "ENVIRONMENT" | "AMOUNT";
+      readonly reason: "TRANSACTION" | "ORDER" | "MERCHANT" | "ENVIRONMENT" | "AMOUNT" | "STATUS";
     };
 
 /**
@@ -350,6 +352,9 @@ export const verifyComgateStatus = (
     return { _tag: "MISMATCH", reason: "AMOUNT" };
   }
   const outcome = mapComgateStatus(payment.status);
+  if (outcome === undefined) {
+    return { _tag: "MISMATCH", reason: "STATUS" };
+  }
   if (
     outcome === "PAID" &&
     (payment.curr !== expected.currency || payment.price !== String(expected.totalMinor))

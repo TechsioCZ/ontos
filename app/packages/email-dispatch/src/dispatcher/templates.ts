@@ -1,8 +1,8 @@
 import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderDocument, AkrosOrderInput, RentReminderInput } from './contract.ts';
-import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
-import type { OrderEmailLanguage } from './order-email-copy.ts';
+import { EmailDeliveryEventSchema, pendingToptransFromMinor, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
+import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
 
 export const AkrosOrderEmailEventSchema = EmailDeliveryEventSchema.pick([
@@ -40,12 +40,19 @@ export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) =
   });
   const digits = formatter.formatToParts(0).find(({ type }) => type === 'fraction')?.value.length ?? 0;
   const scale = 10n ** BigInt(digits);
-  return (minor: number): string => {
+  return (minor: number, style: 'charge' | 'estimate' = 'charge'): string => {
     const whole = BigInt(minor) / scale;
-    const fraction = (BigInt(Math.abs(minor)) % scale).toString().padStart(digits, '0');
+    const remainder = BigInt(Math.abs(minor)) % scale;
+    const fraction = remainder.toString().padStart(digits, '0');
+    const omitFraction = style === 'estimate' && remainder === 0n;
     return formatter
       .formatToParts(minor < 0 && whole === 0n ? -0 : whole)
-      .map(({ type, value }) => (type === 'fraction' ? fraction : value))
+      .map(({ type, value }) => {
+        if (omitFraction && (type === 'decimal' || type === 'fraction')) {
+          return '';
+        }
+        return type === 'fraction' ? fraction : value;
+      })
       .join('')
       .replaceAll('\u00A0', ' ');
   };
@@ -95,11 +102,16 @@ export const shippingMethodName = (
   return `${name} – ${brand}`;
 };
 
+const awaitingMerchantReview = (order: AkrosOrderInput): boolean =>
+  order.payment?.method === 'BANK_TRANSFER_ADVANCE' || pendingToptransFromMinor(order) !== undefined;
+
 /** Czech receipt label of one e-mailed event (shown next to „Odesláno e-mailem“ in the shop and staff app). */
 export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEvent): string =>
   Match.value(event).pipe(
     Match.when('ORDER_CREATED', () => 'Přijetí objednávky'),
-    Match.when('PAYMENT_PENDING', () => 'Čekáme na platbu'),
+    Match.when('PAYMENT_PENDING', () =>
+      awaitingMerchantReview(order) ? orderEmailCopy.cs.paymentReview.status : 'Čekáme na platbu',
+    ),
     Match.when('PAYMENT_CONFIRMED', () => 'Potvrzení úhrady'),
     Match.when('CONFIRMED', () => 'Zpracovává se'),
     Match.when('SHIPPED', () => (isPickupOrder(order) ? 'Připraveno k vyzvednutí' : 'Předáno dopravci')),
@@ -107,6 +119,50 @@ export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEv
     Match.when('CANCELLED', () => 'Stornovaná'),
     Match.exhaustive,
   );
+
+const orderRecap = (
+  order: AkrosOrderInput,
+  brand: string,
+  copy: OrderEmailCopy,
+  shippingName: string | undefined,
+  money: ReturnType<typeof formatOrderMoney>,
+) => {
+  const { payment, shipping } = order;
+  const fromMinor = brand === 'AKROS' ? pendingToptransFromMinor(order) : undefined;
+  const recap: string[] = [];
+  if (shipping !== undefined && shippingName !== undefined) {
+    const freight =
+      fromMinor === undefined
+        ? `${money(shipping.priceMinor)} ${copy.inclVat}`
+        : copy.pendingFreight.estimate(money(fromMinor, 'estimate'));
+    recap.push(`${copy.shipping} – ${shippingName}: ${freight}`);
+  }
+  if (payment !== undefined) {
+    const method =
+      fromMinor !== undefined && payment.method === 'CASH_ON_DELIVERY'
+        ? copy.pendingFreight.cod
+        : copy.paymentMethods[payment.method];
+    const fee = payment.priceMinor ?? 0;
+    const feeLabel = fee > 0 ? ` – ${money(fee)}` : '';
+    recap.push(`${copy.payment}: ${method}${feeLabel}`);
+    if (
+      brand === 'AKROS' &&
+      payment.method === 'BANK_TRANSFER_ADVANCE' &&
+      (order.status === 'NEW' || order.status === 'CONFIRMED') &&
+      (payment.status === undefined || payment.status === 'PENDING' || payment.status === 'UNPAID')
+    ) {
+      recap.push(copy.paymentReview.advanceNote);
+    }
+  }
+  // The stored net and VAT cover goods alone until the carrier's charge is booked.
+  const netLabel = fromMinor === undefined ? copy.totalExclVat : copy.pendingFreight.goodsExclVat;
+  const grossLabel = fromMinor === undefined ? copy.totalInclVat : copy.pendingFreight.goodsInclVat;
+  recap.push(
+    `${netLabel}: ${money(order.totalMinor - order.totalVatMinor)}`,
+    `${copy.vat}: ${money(order.totalVatMinor)}`,
+  );
+  return { recap, total: `${grossLabel}: `, totalAmount: money(order.totalMinor) };
+};
 
 /** One storefront order e-mail to the shopper, wholly in `language` (the order's Market language). */
 export const akrosOrderEmail = (
@@ -120,23 +176,32 @@ export const akrosOrderEmail = (
   },
 ): RenderedEmail => {
   const copy = orderEmailCopy[options.language];
-  const { number, payment, shipping } = order;
-  const pickup = isPickupOrder(order);
+  const { number, shipping } = order;
   const brand = options.storefrontName ?? 'ŠroubShop';
   const shippingName = shipping === undefined ? undefined : shippingMethodName(shipping, options.language, brand);
-  const subject =
-    event === 'SHIPPED' ? copy.subject.SHIPPED(brand, number, pickup) : copy.subject[event](brand, number);
-  const { reason } = options;
-  const reasonSuffix =
-    event === 'CANCELLED' && reason !== undefined && reason !== '' ? ` ${copy.reason} ${reason}` : '';
-  const lead = `${
-    event === 'SHIPPED'
-      ? copy.lead.SHIPPED(number, shippingName === undefined ? '' : ` (${shippingName})`, pickup)
-      : copy.lead[event](number)
-  }${reasonSuffix}`;
-  const status = Match.value(event).pipe(
-    Match.when('SHIPPED', () => (pickup ? copy.pickupStatus : copy.carrierStatus)),
-    Match.orElse((other) => copy.statuses[other]),
+  const { lead, status, subject } = Match.value(event).pipe(
+    Match.when('SHIPPED', () => {
+      const pickup = isPickupOrder(order);
+      return {
+        lead: copy.lead.SHIPPED(number, shippingName === undefined ? '' : ` (${shippingName})`, pickup),
+        status: pickup ? copy.pickupStatus : copy.carrierStatus,
+        subject: copy.subject.SHIPPED(brand, number, pickup),
+      };
+    }),
+    Match.orElse((other) => {
+      if (brand === 'AKROS' && other === 'PAYMENT_PENDING' && awaitingMerchantReview(order)) {
+        const review = copy.paymentReview;
+        return { lead: review.lead(number), status: review.status, subject: review.subject(brand, number) };
+      }
+      const { reason } = options;
+      const reasonSuffix =
+        other === 'CANCELLED' && reason !== undefined && reason !== '' ? ` ${copy.reason} ${reason}` : '';
+      return {
+        lead: `${copy.lead[other](number)}${reasonSuffix}`,
+        status: copy.statuses[other],
+        subject: copy.subject[other](brand, number),
+      };
+    }),
   );
   const { numberLocale } = copy;
   const money = formatOrderMoney(order, numberLocale);
@@ -152,22 +217,7 @@ export const akrosOrderEmail = (
           : `${line.cut.pieceCount.toLocaleString(numberLocale)} × ${line.cut.cutLengthMm.toLocaleString(numberLocale)} mm`,
     };
   });
-  const shippingLine =
-    shipping === undefined || shippingName === undefined
-      ? []
-      : [`${copy.shipping} – ${shippingName}: ${money(shipping.priceMinor)} ${copy.inclVat}`];
-  const fee = payment?.priceMinor ?? 0;
-  const feeLabel = fee > 0 ? ` – ${money(fee)}` : '';
-  const paymentLine =
-    payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}${feeLabel}`];
-  // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
-  // net + VAT = total, and the line grosses, the shipping tariff and the fee add up to the same total.
-  const totals = [
-    `${copy.totalExclVat}: ${money(order.totalMinor - order.totalVatMinor)}`,
-    `${copy.vat}: ${money(order.totalVatMinor)}`,
-  ];
-  const total = `${copy.totalInclVat}: `;
-  const totalAmount = money(order.totalMinor);
+  const { recap, total, totalAmount } = orderRecap(order, brand, copy, shippingName, money);
   const address = order.deliveryAddress;
   const { storefrontUrl } = options;
 
@@ -176,7 +226,7 @@ export const akrosOrderEmail = (
     lead,
     `${copy.currentStatus}: ${status}`,
     [copy.summary, ...lines.map((l) => `${l.name}\n${copy.quantity}: ${l.quantity}\n${l.price}`)].join('\n\n'),
-    [...shippingLine, ...paymentLine, ...totals, `${total}${totalAmount}`].join('\n'),
+    [...recap, `${total}${totalAmount}`].join('\n'),
     ...(address === undefined
       ? []
       : [`${copy.deliveryAddress}\n${address.street}\n${address.postalCode} ${address.city}`]),
@@ -207,7 +257,7 @@ export const akrosOrderEmail = (
     `<table style="width:100%;border-collapse:collapse;font-size:14px">` +
     `<thead><tr>${header(copy.item, 'left')}${header(copy.quantity, 'right')}${header(copy.price, 'right')}</tr></thead>` +
     `<tbody>${rows}</tbody></table>` +
-    `<p style="margin:12px 0 0">${[...shippingLine, ...paymentLine, ...totals].map(escapeHtml).join('<br>')}<br>` +
+    `<p style="margin:12px 0 0">${recap.map(escapeHtml).join('<br>')}<br>` +
     `${escapeHtml(total)}<strong>${escapeHtml(totalAmount)}</strong></p>${deliveryAddress}` +
     `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
   const footer =

@@ -9,7 +9,7 @@ import { formatOrderTotal } from '../../../../list-format.ts';
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { TagsOf } from '../../../../tags/subject-tags.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
-import { orderCustomerName } from './order-eshop.ts';
+import { orderCustomerName, pendingFreight } from './order-eshop.ts';
 import { OrderErpImportBadge } from './order-erp-import-badge.tsx';
 
 type Translate = UseModernI18nReturn['t'];
@@ -77,11 +77,19 @@ export const ordersColumns = (
   },
   {
     accessorKey: 'totalMinor',
-    cell: (info) => (
-      <span className="whitespace-nowrap tabular-nums">
-        {formatOrderTotal(info.getValue<number>(), orderCurrency(info.row.original))}
-      </span>
-    ),
+    cell: (info) => {
+      const order = info.row.original;
+      const estimate = pendingFreight(order);
+      const amount = formatOrderTotal(info.getValue<number>(), orderCurrency(order));
+      return estimate === undefined ? (
+        <span className="whitespace-nowrap tabular-nums">{amount}</span>
+      ) : (
+        <span className="flex flex-col items-end tabular-nums">
+          <span>{amount} bez dopravy</span>
+          <span className="text-fg-secondary text-xs">Doprava {estimate} · předběžně</span>
+        </span>
+      );
+    },
     header: t(key('columns.total')),
     meta: { align: 'end', type: 'number', width: 140 },
   },
@@ -90,6 +98,11 @@ export const ordersColumns = (
     cell: (info) => (
       <span className="flex flex-col items-start gap-50 whitespace-nowrap">
         <StatusBadge kind="order" value={info.getValue<string>()} />
+        {info.row.original.paymentsForReview !== undefined && (
+          <Badge severity="warning" size="sm">
+            {t(key('detail.checkPayment'))}
+          </Badge>
+        )}
         {info.row.original.paymentsAfterCancellation !== undefined && (
           <Badge severity="warning" size="sm">
             {t(key('detail.refundReview'))}

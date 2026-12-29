@@ -3,6 +3,7 @@ import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/mark
 import {
   OrderCutSnapshotSchema,
   OrderErpDocumentKindSchema,
+  OrderShippingSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Array as EffectArray, Schema } from "effect";
@@ -121,6 +122,7 @@ const customerOrder = Schema.Struct({
   pricesIncludeVat: Schema.optional(Schema.Boolean),
   shipping: Schema.optional(
     Schema.Struct({
+      fromMinor: OrderShippingSchema.fields.fromMinor,
       label: Schema.String,
       method: Schema.String,
       pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),

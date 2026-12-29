@@ -1,32 +1,28 @@
-import { CATALOG } from '../lib/data.ts';
 import { expect, test } from '../lib/fixtures.ts';
+import { openCarrierCart } from '../lib/toptrans.ts';
 
 test(
   'AC-15-15 / DOP-05 target configuration: switching PPL to TOPTRANS clears Comgate and requires a new payment',
   { timeout: 120_000 },
-  async ({ shop, browser }) => {
-    await shop.openProduct(CATALOG.product.slug);
-    const { netUnitMinor, orderableMax } = await shop.readVariant(CATALOG.product.variantCode);
-    expect(netUnitMinor).toBeGreaterThan(0);
-    const quantity = Math.ceil(5_000 / netUnitMinor);
-    expect(orderableMax).toBeGreaterThanOrEqual(quantity);
-    await shop.addPieces(CATALOG.product.variantCode, quantity);
-    await shop.openCart();
-    expect((await shop.readSummary()).netMinor ?? 0, 'minimum before payment selection').toBeGreaterThanOrEqual(5_000);
+  async ({ browser, shop }) => {
+    await openCarrierCart(shop, browser, 'minimum');
     await shop.startGuestCheckout();
     await shop.chooseMethod('delivery', 'PPL');
     await shop.chooseMethod('payment', 'ONLINE_GATEWAY');
     await shop.chooseMethod('delivery', 'TOPTRANS');
     await expect
-      .poll(() =>
+      .poll(async () =>
         browser.evaluate(() => ({
-          toptrans: !!document.querySelector('input[name="delivery"][value="TOPTRANS"]:checked'),
           bankAvailable: !!document.querySelector('input[name="payment"][value="BANK_TRANSFER_ADVANCE"]:enabled'),
+          blocked: !!document.querySelector('form:has([data-sf-checkout-methods]) button[type="submit"]:disabled'),
           gateway: !!document.querySelector('input[name="payment"][value="ONLINE_GATEWAY"]'),
           selected: document.querySelector<HTMLInputElement>('input[name="payment"]:checked')?.value ?? null,
-          blocked: !!document.querySelector('form:has([data-sf-checkout-methods]) button[type="submit"]:disabled'),
+          toptrans: !!document.querySelector('input[name="delivery"][value="TOPTRANS"]:checked'),
         })),
       )
-      .toEqual({ toptrans: true, bankAvailable: true, gateway: false, selected: null, blocked: true });
+      .toEqual({ bankAvailable: true, blocked: true, gateway: false, selected: null, toptrans: true });
+    await shop.chooseMethod('delivery', 'PPL');
+    await expect(browser.locator('input[name="payment"][value="ONLINE_GATEWAY"]')).toBeEnabled();
+    await expect(browser.locator('input[name="payment"]:checked')).toHaveCount(0);
   },
 );

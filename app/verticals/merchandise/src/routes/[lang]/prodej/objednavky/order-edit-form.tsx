@@ -16,6 +16,7 @@ import {
 } from '@app/admin-ui';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import {
+  CheckboxField,
   Field,
   FormBuilder,
   FormReact,
@@ -30,7 +31,7 @@ import {
   useAtomValue,
 } from '@app/core-runtime/ui/form';
 import type { NumberText } from '@app/core-runtime/ui/form';
-import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
+import { CZ_VAT_STANDARD, CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { useEffect, useRef, useState } from 'react';
 import { constVoid } from 'effect/Function';
 import { createPortal } from 'react-dom';
@@ -51,9 +52,9 @@ import {
   orderQuantityRules,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { netForQuantity } from '../../../../../shared/domain/unit-price.ts';
-import { lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import { amountRuleOf, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';
-import { shippingOptionsFor } from './order-eshop.ts';
+import { pendingFreight, shippingOptionsFor } from './order-eshop.ts';
 import {
   addressIncomplete,
   contactIncomplete,
@@ -61,6 +62,7 @@ import {
   parseAmount,
   parseQuantity,
   previewOrderTotals,
+  shippingEdit,
 } from './order-edit-draft.ts';
 import type { Draft, DraftLine } from './order-edit-draft.ts';
 import { useOrderEditDraft } from './order-edit-save.ts';
@@ -68,7 +70,7 @@ import { activeVariants, lineClassification } from './order-line-draft.ts';
 import { loadProductRecord, readProductRecord } from '../../provoz/produkty/product-reads.ts';
 import type { ProductRecordState } from '../../provoz/produkty/product-reads.ts';
 import { ProductSearchCombobox } from '../../provoz/produkty/product-search.tsx';
-import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
+import { rateAt, useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import type { CompanyVat, TaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { AsyncResult, Atom } from 'effect/reactivity';
@@ -260,6 +262,7 @@ const orderEditForm = FormReact.make(
     .addField('phone', Schema.String)
     .addField('postalCode', Schema.String)
     .addField('reason', Schema.String)
+    .addField('shippingAgreed', Schema.Boolean)
     .addField('shippingMethod', Schema.OptionFromNullOr(ShippingMethodSchema))
     .addField('shippingPrice', NumberTextSchema)
     .addField('street', Schema.String),
@@ -287,6 +290,7 @@ const orderEditForm = FormReact.make(
       phone: TextField,
       postalCode: TextField,
       reason: TextField,
+      shippingAgreed: CheckboxField,
       shippingMethod: unrenderedField<ShippingMethod | null>(),
       shippingPrice: NumericField,
       street: TextField,
@@ -371,6 +375,7 @@ const editValuesOf = (draft: Draft): EditValues => ({
   phone: draft.phone,
   postalCode: draft.postalCode,
   reason: draft.reason,
+  shippingAgreed: draft.shippingAgreed ?? true,
   shippingMethod: draft.shippingMethod,
   shippingPrice: numberTextOf(draft.shippingPriceText),
   street: draft.street,
@@ -389,6 +394,7 @@ const editDraftOf = (values: EditValues): Draft => ({
   phone: values.phone,
   postalCode: values.postalCode,
   reason: values.reason,
+  shippingAgreed: values.shippingAgreed,
   shippingMethod: values.shippingMethod,
   shippingPriceText: values.shippingPrice.text,
   street: values.street,
@@ -555,19 +561,31 @@ const useOrderEditForm = ({
    * the draft the server last confirmed, which the sent edit is compared with.
    */
   const draftValidation = (value: Draft, confirmed: Draft) => {
-    const parsedLines = value.lines.map((line) => {
+    const parsedLines = value.lines.map((line, index) => {
       const quantity = parseQuantity(line.quantityText);
       const original = order.lines.find(
         (entry) => entry.productId === line.productId && entry.variantId === line.variantId,
       );
       const rules = rulesFor(line);
       const valid = quantity !== null && (quantity === original?.quantity || isOrderQuantityValid(quantity, rules));
-      return { line, price: parseAmount(line.priceText), quantity: valid ? quantity : null, rules };
+      const price = parseAmount(line.priceText);
+      const stored = order.lines[index];
+      const snapshot =
+        stored !== undefined &&
+        line.key === `existing-${index}` &&
+        line.productId === stored.productId &&
+        line.variantId === stored.variantId &&
+        quantity === stored.quantity &&
+        price === stored.unitPriceMinor
+          ? stored
+          : undefined;
+      return { line, price, quantity: valid ? quantity : null, rules, snapshot };
     });
     const linesInvalid =
       value.lines.length === 0 || parsedLines.some((entry) => entry.price === null || entry.quantity === null);
-    const shippingPrice = parseAmount(value.shippingPriceText);
-    const shippingInvalid = value.shippingMethod !== null && shippingPrice === null;
+    const { invalid, needsAgreement, price: shippingPrice } = shippingEdit(value, confirmed);
+    const shippingInvalid =
+      invalid || (order.shipTogether !== undefined && value.shippingMethod === 'TOPTRANS' && shippingPrice === 0);
     // An address or contact left as the server last confirmed it is not sent, so only an edited one has to be
     // complete. The order on the page is not that base: until the reload after the form's own save lands it still
     // shows the version before that save, and the edit is compared with the confirmed draft (`editCommandOf`).
@@ -577,10 +595,11 @@ const useOrderEditForm = ({
       addressInvalid,
       contactInvalid,
       linesInvalid,
+      needsAgreement,
       parsedLines,
       shippingInvalid,
       shippingPrice,
-      valid: !linesInvalid && !shippingInvalid && !addressInvalid && !contactInvalid,
+      valid: !linesInvalid && !shippingInvalid && !needsAgreement && !addressInvalid && !contactInvalid,
     };
   };
   // The added lines whose price changed meanwhile, with the price they carry now; shown until the next save is sent.
@@ -639,12 +658,11 @@ const useOrderEditForm = ({
     },
     { immediate: false },
   );
-  const { addressInvalid, contactInvalid, linesInvalid, parsedLines, shippingInvalid, shippingPrice } = draftValidation(
-    draft,
-    record.confirmed,
-  );
-
-  const preview = previewOrderTotals(order, parsedLines, draft.shippingMethod, shippingPrice);
+  const { addressInvalid, contactInvalid, linesInvalid, needsAgreement, parsedLines, shippingInvalid, shippingPrice } =
+    draftValidation(draft, record.confirmed);
+  const estimate = record.confirmed.shippingAgreed === false ? pendingFreight(order) : undefined;
+  const shippingVatRate = rateAt(vat, CZ_VAT_STANDARD, DateTime.nowUnsafe())?.ratePercent ?? order.shipping?.vatRate;
+  const preview = previewOrderTotals(order, parsedLines, draft.shippingMethod, shippingPrice, shippingVatRate);
 
   // Browser Back and links ask the same question as the form's own way out and the panel's close button.
   const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });
@@ -701,6 +719,12 @@ const useOrderEditForm = ({
   const removeLine = (key: string) => setLines((rows) => rows.filter((row) => row.key !== key));
   const chooseShipping = (method: ShippingMethod) => {
     setShippingMethod(method);
+    if (method === 'TOPTRANS' && order.shipTogether !== undefined) {
+      setShippingPrice(
+        numberTextOf(record.confirmed.shippingMethod === method ? record.confirmed.shippingPriceText : ''),
+      );
+      return;
+    }
     setShippingPrice(
       numberTextOf(moneyInputText(inOrderCurrency(order, shippingMethods[method].grossPriceMinor) / 100)),
     );
@@ -710,7 +734,9 @@ const useOrderEditForm = ({
   const methodItems = shippingChoices.map((option) =>
     selectItem(
       option.method,
-      `${shippingMethodFor(option.method, pickupBrand).label} · ${formatMoney(inOrderCurrency(order, option.priceMinor), orderCurrency(order))}`,
+      option.method === 'TOPTRANS' && order.shipTogether !== undefined
+        ? option.label
+        : `${shippingMethodFor(option.method, pickupBrand).label} · ${formatMoney(inOrderCurrency(order, option.priceMinor), orderCurrency(order))}`,
     ),
   );
 
@@ -721,13 +747,18 @@ const useOrderEditForm = ({
     contactInvalid,
     currencyUnit,
     draft,
+    estimate,
     gross,
     guard,
-    labels: saveLabelsFor(language),
+    labels:
+      estimate !== undefined && shippingPrice !== null
+        ? { ...saveLabelsFor(language), save: 'Potvrdit dopravné a uložit' }
+        : saveLabelsFor(language),
     leave,
     linesInvalid,
     methodItems,
     movesStock,
+    needsAgreement,
     order,
     parsedLines,
     pick,
@@ -743,6 +774,7 @@ const useOrderEditForm = ({
     setPickedVariantId,
     shippingChoices,
     shippingInvalid,
+    shippingPrice,
     t,
     taxLabels,
     unit,
@@ -751,11 +783,50 @@ const useOrderEditForm = ({
   };
 };
 
+const renderFreightConfirmation = ({
+  currencyUnit,
+  draft,
+  estimate,
+  needsAgreement,
+  order,
+  shippingInvalid,
+  shippingPrice,
+}: ReturnType<typeof useOrderEditForm>) => (
+  <SectionCard title="Dopravné TOPTRANS">
+    <div className="flex flex-col gap-150">
+      <StatusText showIcon status="warning">
+        Předběžná cena {estimate} není v součtu. Po dohodě se zákazníkem zadejte celé konečné dopravné, ne rozdíl.
+      </StatusText>
+      <orderEditForm.shippingPrice
+        clampValueOnBlur={false}
+        disabled={draft.shippingAgreed === true}
+        formatOptions={MONEY_FORMAT}
+        id="edit-shipping-price"
+        label={`Konečné dopravné s DPH (${currencyUnit})`}
+        locale="cs-CZ"
+        min={0.01}
+        name="shippingPrice"
+        size="sm"
+        {...(shippingInvalid ? { helpText: 'Zadejte částku vyšší než nula.', invalid: true } : {})}
+      />
+      {shippingPrice !== null && (
+        <orderEditForm.shippingAgreed
+          id="edit-shipping-agreed"
+          invalid={needsAgreement}
+          label={`Zákazník souhlasí s dopravným ${formatMoney(shippingPrice, orderCurrency(order))} s DPH.`}
+          size="sm"
+        />
+      )}
+    </div>
+  </SectionCard>
+);
+
 const renderOrderShipping = ({
   chooseShipping,
   currencyUnit,
   draft,
   methodItems,
+  order,
   shippingChoices,
   shippingInvalid,
   t,
@@ -778,11 +849,12 @@ const renderOrderShipping = ({
         value={draft.shippingMethod === null ? [] : [draft.shippingMethod]}
       />
       <orderEditForm.shippingPrice
+        clampValueOnBlur={false}
         formatOptions={MONEY_FORMAT}
         id="edit-shipping-price"
         label={t('merchandise.ui.shippingPriceInclVat', { currency: currencyUnit })}
         locale="cs-CZ"
-        min={0}
+        min={draft.shippingMethod === 'TOPTRANS' && order.shipTogether !== undefined ? 0.01 : 0}
         name="shippingPrice"
         size="sm"
         {...(shippingInvalid ? { helpText: 'Zadejte cenu', invalid: true } : {})}
@@ -825,7 +897,7 @@ const renderOrderContact = ({ contactInvalid, t }: ReturnType<typeof useOrderEdi
 /** One line of the order: its quantity and price fields are the form's `lines` item at `index`. */
 const EditLineRow = ({
   canRemove,
-  entry: { line, price, quantity, rules },
+  entry: { line, price, quantity, rules, snapshot },
   index,
   onRemove,
   order,
@@ -893,7 +965,7 @@ const EditLineRow = ({
             ? '—'
             : formatMoney(
                 // Saved amounts are computed net first.
-                lineGrossMinor({ quantity, unitPriceMinor: price, vatRate: line.vatRate }, 'NET_FIRST'),
+                lineGrossMinor(snapshot ?? { quantity, unitPriceMinor: price, vatRate: line.vatRate }, 'NET_FIRST'),
                 orderCurrency(order),
               )}
         </Table.Cell>
@@ -918,21 +990,24 @@ const EditLineRow = ({
 const STORED_AMOUNTS_NOTE =
   'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla: její položky, doprava a platba se nemění, ostatní údaje ano.';
 
-/** The lines of an order stored gross first, as stored: quantity, gross unit price and line gross. */
+/** Keep the ordered goods intact while confirming freight or editing a legacy gross-first order. */
 const StoredOrderLines = ({ order }: { readonly order: Order }) => {
   const { t } = useModernI18n();
+  const gross = order.pricesIncludeVat === true;
   return (
     <div className="flex flex-col gap-150 p-200">
-      <StatusText showIcon size="sm" status="warning">
-        {STORED_AMOUNTS_NOTE}
-      </StatusText>
+      {gross && (
+        <StatusText showIcon size="sm" status="warning">
+          {STORED_AMOUNTS_NOTE}
+        </StatusText>
+      )}
       <ScrollRegion label={t('merchandise.ui.orderItems')}>
         <Table appearance="line" size="sm">
           <Table.Header>
             <Table.Row>
               <Table.ColumnHeader>Položka</Table.ColumnHeader>
               <Table.ColumnHeader align="end">Množství</Table.ColumnHeader>
-              <Table.ColumnHeader align="end">Cena/j s DPH</Table.ColumnHeader>
+              <Table.ColumnHeader align="end">{gross ? 'Cena/j s DPH' : 'Cena/j bez DPH'}</Table.ColumnHeader>
               <Table.ColumnHeader align="end">Celkem s DPH</Table.ColumnHeader>
             </Table.Row>
           </Table.Header>
@@ -949,7 +1024,7 @@ const StoredOrderLines = ({ order }: { readonly order: Order }) => {
                   {formatMoney(line.unitPriceMinor, orderCurrency(order))}
                 </Table.Cell>
                 <Table.Cell align="end" className="tabular-nums">
-                  {formatMoney(lineGrossMinor(line, 'GROSS_FIRST_STORED'), orderCurrency(order))}
+                  {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
                 </Table.Cell>
               </Table.Row>
             ))}
@@ -968,11 +1043,28 @@ const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
       <p className="text-sm">
         {order.shipping === undefined
           ? '—'
-          : `${order.shipping.label} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`}
+          : `${order.shipping.label} · ${pendingFreight(order) ?? formatMoney(order.shipping.priceMinor, orderCurrency(order))}`}
       </p>
     </SectionCard>
   );
 };
+
+const renderEditNotice = (model: ReturnType<typeof useOrderEditForm>) => {
+  const { estimate, movesStock } = model;
+  return estimate === undefined ? (
+    <p className="text-fg-secondary text-sm">
+      Úprava DEMO objednávky. Součty přepočítá server, změna se zapíše do historie s autorem a časem. Ceník se nemění.{' '}
+      {movesStock
+        ? 'Objednávka už zboží odepsala ze skladu: přidané kusy se ze skladu odepíšou, ubrané se vrátí (uvidíte je v Pohybech produktu).'
+        : 'Tato objednávka sklad neodepsala, změna množství zásoby nemění.'}
+    </p>
+  ) : (
+    renderFreightConfirmation(model)
+  );
+};
+
+const renderShippingFields = (model: ReturnType<typeof useOrderEditForm>) =>
+  model.gross ? <StoredOrderShipping order={model.order} /> : renderOrderShipping(model);
 
 const OrderEditFields = (props: OrderEditFormProps) => {
   const model = useOrderEditForm(props);
@@ -980,12 +1072,12 @@ const OrderEditFields = (props: OrderEditFormProps) => {
     addLine,
     currencyUnit,
     draft,
+    estimate,
     gross,
     guard,
     labels,
     leave,
     linesInvalid,
-    movesStock,
     order,
     parsedLines,
     pick,
@@ -1022,14 +1114,9 @@ const OrderEditFields = (props: OrderEditFormProps) => {
 
   return (
     <>
-      <p className="text-fg-secondary text-sm">
-        Úprava DEMO objednávky. Součty přepočítá server, změna se zapíše do historie s autorem a časem. Ceník se nemění.{' '}
-        {movesStock
-          ? 'Objednávka už zboží odepsala ze skladu: přidané kusy se ze skladu odepíšou, ubrané se vrátí (uvidíte je v Pohybech produktu).'
-          : 'Tato objednávka sklad neodepsala, změna množství zásoby nemění.'}
-      </p>
+      {renderEditNotice(model)}
       <SectionCard flush title={t('merchandise.ui.items')}>
-        {gross ? (
+        {gross || estimate !== undefined ? (
           <StoredOrderLines order={order} />
         ) : (
           <>
@@ -1133,7 +1220,7 @@ const OrderEditFields = (props: OrderEditFormProps) => {
         )}
       </SectionCard>
 
-      {gross ? <StoredOrderShipping order={order} /> : renderOrderShipping(model)}
+      {estimate === undefined && renderShippingFields(model)}
 
       {renderOrderAddress(model)}
 
@@ -1150,7 +1237,11 @@ const OrderEditFields = (props: OrderEditFormProps) => {
 
       <div className={`${surfaceTileClassName} flex flex-wrap items-center justify-between gap-150 p-200`}>
         <div className="flex flex-col">
-          <span className="text-fg-secondary text-sm">Náhled celkové částky s DPH (přepočte server)</span>
+          <span className="text-fg-secondary text-sm">
+            {estimate !== undefined && model.shippingPrice === null
+              ? 'Mezisoučet s DPH bez dopravy'
+              : 'Náhled celkové částky s DPH (přepočte server)'}
+          </span>
           <span className="font-semibold text-lg tabular-nums">
             {linesInvalid
               ? 'Zkontrolujte množství a ceny položek'

@@ -57,6 +57,7 @@ import {
   historyKindKeys,
   isOrderEditable,
   isStorefrontOrder,
+  pendingFreight,
   workflowIndex,
   workflowSteps,
 } from './order-eshop.ts';
@@ -349,7 +350,7 @@ const orderDetailAffordances = (
   editing: boolean,
 ) => {
   const storefront = isStorefrontOrder(order);
-  const transitions = canWrite && !editing ? transitionsFrom(order.status) : [];
+  const transitions = canWrite && !editing ? transitionsFrom(order) : [];
   const forward = transitions.filter((status) => status !== 'CANCELLED').slice(0, 1);
   const cancel =
     transitions.includes('CANCELLED') ||
@@ -364,6 +365,7 @@ const orderDetailAffordances = (
     showCleanup:
       canCleanupDemo &&
       order.paymentsAfterCancellation === undefined &&
+      order.paymentsForReview === undefined &&
       ((order.demo === true && storefront) || order.status === 'CANCELLED'),
     showCustomerConversion:
       canEditOrders &&
@@ -380,6 +382,11 @@ const orderDetailAffordances = (
 const pickupBrandOf = (products: readonly ProductRecord[], brand: string | undefined) =>
   products.some((product) => product.sourceGroupId !== undefined) ? brand : undefined;
 
+const grossTotalLabel = (order: Order, t: Translate) =>
+  order.shipping?.fromMinor === undefined
+    ? t('merchandise.pages.orders.detail.grossTotal')
+    : 'Mezisoučet s DPH bez dopravy';
+
 /** Read-only header from the authorized list row, shown until the enriched detail lands. */
 const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: Translate }) => (
   <DetailList
@@ -389,7 +396,7 @@ const renderOrderSummary = ({ order, t }: { readonly order: Order; readonly t: T
         value: order.createdAt.pipe(DateTime.formatIso, formatDateTime),
       },
       {
-        label: t('merchandise.pages.orders.detail.grossTotal'),
+        label: grossTotalLabel(order, t),
         value: <span className="tabular-nums">{formatMoney(order.totalMinor, orderCurrency(order))}</span>,
       },
     ]}
@@ -400,7 +407,7 @@ const isImportedByErp = Schema.is(OrderErpImportedSchema);
 
 const formatInstant = (value: DateTime.Utc) => value.pipe(DateTime.formatIso, formatDateTime);
 
-const paymentValue = (order: StaffOrder, t: Translate) => {
+const bookedPayment = (order: StaffOrder, t: Translate) => {
   if (order.paymentsAfterCancellation !== undefined) {
     return (
       <span className="flex flex-col gap-50">
@@ -447,6 +454,26 @@ const paymentValue = (order: StaffOrder, t: Translate) => {
           })}
         </span>
       )}
+    </span>
+  );
+};
+
+const paymentValue = (order: StaffOrder, t: Translate) => {
+  if (order.paymentsForReview === undefined) {
+    return bookedPayment(order, t);
+  }
+  return (
+    <span className="flex flex-col gap-50">
+      {bookedPayment(order, t)}
+      {order.paymentsForReview.map(({ currency, paidAt, providerRef, totalMinor }) => (
+        <StatusText key={providerRef} showIcon status="warning">
+          {t('merchandise.pages.orders.detail.reviewPayment', {
+            amount: formatMoney(totalMinor, currency),
+            at: formatInstant(paidAt),
+            reference: providerRef,
+          })}
+        </StatusText>
+      ))}
     </span>
   );
 };
@@ -803,7 +830,9 @@ const moneyValue = (order: Order, minor: number, emphasis = false) => (
  * of them. The rows come from the stored lines; when the stored totals were reached differently, only those show.
  */
 const netFirstAmountItems = (order: Order, t: Translate) => {
-  const amounts = orderAmountsOf(order);
+  const amounts = orderAmountsOf(
+    order.shipping?.fromMinor === undefined ? order : { lines: order.lines, payment: order.payment },
+  );
   const byRate = new Map<number, { netMinor: number; vatMinor: number }>();
   for (const row of amounts.vatSummary) {
     const current = byRate.get(row.vatRate) ?? { netMinor: 0, vatMinor: 0 };
@@ -814,7 +843,7 @@ const netFirstAmountItems = (order: Order, t: Translate) => {
   const goodsNet = order.lines.reduce((total, line) => total + orderLineNetMinor(line), 0);
   return [
     { label: t('merchandise.pages.orders.detail.goodsNet'), value: moneyValue(order, goodsNet) },
-    ...(order.shipping === undefined
+    ...(order.shipping === undefined || order.shipping.fromMinor !== undefined
       ? []
       : [
           {
@@ -864,7 +893,7 @@ const storedAmountItems = (order: Order, t: Translate) => [
         { label: t('merchandise.pages.orders.detail.goodsGross'), value: moneyValue(order, goodsGrossMinor(order)) },
         {
           label: t('merchandise.pages.orders.detail.shippingGross'),
-          value: moneyValue(order, order.shipping.priceMinor),
+          value: pendingFreight(order) ?? moneyValue(order, order.shipping.priceMinor),
         },
       ]),
   ...(order.payment === undefined || order.payment.priceMinor === 0
@@ -878,15 +907,22 @@ const storedAmountItems = (order: Order, t: Translate) => [
 ];
 
 /** The order's recap, ending with its stored totals. */
-const orderTotalsItems = (order: Order, t: Translate) => [
-  ...(amountRuleOf(order) === 'NET_FIRST' ? netFirstAmountItems(order, t) : storedAmountItems(order, t)),
-  {
-    label: t('merchandise.pages.orders.detail.netTotal'),
-    value: moneyValue(order, order.totalMinor - order.totalVatMinor),
-  },
-  { label: t('merchandise.pages.orders.detail.vatTotal'), value: moneyValue(order, order.totalVatMinor) },
-  { label: t('merchandise.pages.orders.detail.grossTotal'), value: moneyValue(order, order.totalMinor, true) },
-];
+const orderTotalsItems = (order: Order, t: Translate) => {
+  const estimate = pendingFreight(order);
+  const netFirst = amountRuleOf(order) === 'NET_FIRST';
+  return [
+    ...(netFirst ? netFirstAmountItems(order, t) : storedAmountItems(order, t)),
+    {
+      label: estimate === undefined ? t('merchandise.pages.orders.detail.netTotal') : 'Mezisoučet bez DPH a dopravy',
+      value: moneyValue(order, order.totalMinor - order.totalVatMinor),
+    },
+    { label: t('merchandise.pages.orders.detail.vatTotal'), value: moneyValue(order, order.totalVatMinor) },
+    { label: grossTotalLabel(order, t), value: moneyValue(order, order.totalMinor, true) },
+    ...(netFirst && estimate !== undefined
+      ? [{ label: t('merchandise.pages.orders.detail.shippingGross'), value: `${estimate} · předběžně` }]
+      : []),
+  ];
+};
 
 export interface OrderDetailContentProps {
   /** The company's e-shop brand (`storefrontBrandOf`); names e-shop orders and personal pickup. */
@@ -1068,6 +1104,12 @@ export const OrderDetailContent = ({
         />
       )}
       <WorkflowSteps status={order.status} />
+      {order.shipping?.fromMinor !== undefined && order.status !== 'CANCELLED' && (
+        <StatusText showIcon status="warning">
+          Dopravné TOPTRANS je předběžné. Objednávku lze potvrdit a expedovat až po dohodě se zákazníkem a uložení
+          konečného dopravného.
+        </StatusText>
+      )}
       <OrderParties customers={customers} order={order} pickupBrand={pickupBrand} />
       {renderOrderFields({ brand, erpReporting, now, opportunityHref, order, storefront, t })}
       <SectionCard flush title={t('merchandise.pages.orders.detail.lines')}>

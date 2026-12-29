@@ -26,7 +26,7 @@ import {
   selectPayment,
   shownPaymentsOf,
 } from "@/features/checkout/checkout-state";
-import { formatCheckoutPrice } from "./checkout-format";
+import { formatCheckoutPrice, formatShippingEstimate } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
 
 /** What a method list says instead of its options: loading, empty, or nothing (a failure has its own notice). */
@@ -84,7 +84,7 @@ const DeliveryDetails = ({ delivery }: { delivery: ReturnType<typeof getDelivery
   return branches === undefined ? (
     <>
       <StatusText className="sf-checkout-section-note" size="sm">
-        {copy.carrierNote}
+        {delivery?.fromMinor === undefined ? copy.carrierNote : copy.estimateNote}
       </StatusText>
       <PickupLocationsNote deliveryId={delivery?.id} />
     </>
@@ -157,7 +157,8 @@ const MethodsFailure = ({ failure }: { failure: string }) => {
 
 export const DeliveryPaymentStep = () => {
   const money = useMoney();
-  const { checkout } = useDictionary();
+  const dictionary = useDictionary();
+  const { checkout } = dictionary;
   const copy = checkout.delivery;
   const {
     draft,
@@ -239,7 +240,11 @@ export const DeliveryPaymentStep = () => {
             <RadioGroupLabel className="sr-only">{copy.methodLabel}</RadioGroupLabel>
             <RadioGroup.ItemGroup>
               {methods.map((method) => {
-                const price = method.priceMinor;
+                const free = method.fromMinor === undefined && method.priceMinor === 0;
+                const price =
+                  method.fromMinor === undefined
+                    ? formatCheckoutPrice(method.priceMinor, money)
+                    : formatShippingEstimate(method.fromMinor, money, dictionary);
                 return (
                   <RadioGroup.Item
                     data-sf-checkout-method="delivery"
@@ -260,8 +265,8 @@ export const DeliveryPaymentStep = () => {
                         {methodName(checkout.methods, "shipping", method.id, method.title)}
                       </RadioGroup.ItemText>
                     </RadioGroup.ItemContent>
-                    <span data-free={price === 0 || undefined} data-sf-checkout-method-price>
-                      {price === 0 ? copy.free : formatCheckoutPrice(price, money)}
+                    <span data-free={free || undefined} data-sf-checkout-method-price>
+                      {free ? copy.free : price}
                     </span>
                   </RadioGroup.Item>
                 );

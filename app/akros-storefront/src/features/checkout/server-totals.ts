@@ -45,7 +45,12 @@ export const useServerTotals = (local: CheckoutTotals): ServerTotals => {
   if (!server) {
     const last = quote.status === "checking" ? quote.lastQuote : null;
     const lastTotals = acceptedTotals(last);
-    if (last !== null && lastTotals !== null) {
+    // Never carry provisional freight over to another delivery, or present the previous delivery as free freight.
+    if (
+      last !== null &&
+      lastTotals !== null &&
+      lastTotals.shippingFromMinor === local.shippingFromMinor
+    ) {
       return {
         note: cs.checkout.totalsNote.updating,
         status: "updating",
@@ -53,6 +58,7 @@ export const useServerTotals = (local: CheckoutTotals): ServerTotals => {
           net: lastTotals.netMinor,
           payment: lastTotals.paymentMinor ?? local.payment,
           shipping: lastTotals.shippingMinor,
+          shippingFromMinor: lastTotals.shippingFromMinor,
           subtotal: getCartSubtotal(last.cart),
           total: lastTotals.totalMinor,
           vat: lastTotals.totalVatMinor,
@@ -68,8 +74,11 @@ export const useServerTotals = (local: CheckoutTotals): ServerTotals => {
       totals: pending,
     };
   }
-  // Goods-only totals while no supported shipping method is chosen yet.
-  if (local.shipping !== null && server.shippingMinor === null) {
+  // A goods-only quote without the selected freight terms cannot confirm the delivery.
+  if (
+    local.shipping !== null &&
+    (server.shippingMinor === null || server.shippingFromMinor !== local.shippingFromMinor)
+  ) {
     return {
       note: cs.checkout.totalsNote.deliveryUnconfirmed,
       status: "unavailable",
@@ -84,6 +93,7 @@ export const useServerTotals = (local: CheckoutTotals): ServerTotals => {
       net: server.netMinor,
       payment: server.paymentMinor ?? local.payment,
       shipping: server.shippingMinor ?? local.shipping,
+      shippingFromMinor: server.shippingFromMinor,
       total: server.totalMinor,
       vat: server.totalVatMinor,
     },

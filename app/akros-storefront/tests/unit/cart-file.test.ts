@@ -1,8 +1,145 @@
-import { describe, expect, it } from "@rstest/core";
+import { resolveObjectURL } from "node:buffer";
+import { afterEach, describe, expect, it } from "@rstest/core";
+import { fireEvent, render } from "@testing-library/react";
+import { createElement } from "react";
 import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv, toCsv } from "@/features/cart/cart-file";
+import { CartFileActions } from "@/features/cart/cart-file-actions";
+import { CartProvider } from "@/features/cart/cart-provider";
+import { readCartXlsx } from "@/features/cart/cart-xlsx";
 import { cs } from "@/i18n/cs";
+import { MarketProvider } from "@/ontos/market-context";
+import { testMarket } from "../support/market-fixture";
+
+// Read the browser's blob during the click, before the storefront revokes its object URL.
+const download = async (button: HTMLElement) => {
+  const file = Promise.withResolvers<ArrayBuffer>();
+  const save = (event: MouseEvent) => {
+    const link = document.querySelector<HTMLAnchorElement>("a[download]");
+    if (!link || link !== event.target) {
+      return;
+    }
+    event.preventDefault();
+    const blob = resolveObjectURL(link.href);
+    if (blob) {
+      file.resolve(blob.arrayBuffer());
+    } else {
+      file.reject(new Error("Missing cart download"));
+    }
+  };
+  document.addEventListener("click", save);
+  try {
+    fireEvent.click(button);
+    return await file.promise;
+  } finally {
+    document.removeEventListener("click", save);
+  }
+};
+
+describe("active cart downloads", () => {
+  const line = {
+    dealerDiscount: { baseNetMinor: 900, bps: 2500 },
+    imageAlt: "Profil",
+    imageSrc: "/profil.png",
+    minimumQuantity: 1,
+    name: "Profil",
+    priceMinor: 817,
+    productId: "family",
+    quantity: 2,
+    sku: "00Ž-A",
+    slug: "profil",
+    stockCount: 600,
+    unit: "m",
+    variantId: "a",
+  };
+  afterEach(() => {
+    localStorage.removeItem("akros-demo-cart-v3:active");
+    localStorage.removeItem("akros-demo-cart-v3:other");
+  });
+
+  it.each(["akros", "sroubshop"] as const)(
+    "exports only the active %s cart in both formats",
+    async (brand) => {
+      localStorage.setItem(
+        "akros-demo-cart-v3:other",
+        JSON.stringify({ lines: [{ ...line, sku: "C" }], version: 3 }),
+      );
+      localStorage.setItem(
+        "akros-demo-cart-v3:active",
+        JSON.stringify({
+          lines: [
+            line,
+            {
+              ...line,
+              ean: "0000000000017",
+              quantity: 500,
+              sku: "00Ž-B",
+              unit: "ks",
+              variantId: "b",
+            },
+          ],
+          version: 3,
+        }),
+      );
+      const cart = { children: createElement(CartFileActions), storageScope: "active" };
+      const storefront = {
+        children: createElement(CartProvider, cart),
+        market: { ...testMarket, brand, live: [] },
+      };
+      const view = render(createElement(MarketProvider, storefront));
+      try {
+        const csv = await download(view.getByRole("button", { name: cs.cart.file.exportCsv }));
+        const xlsx = await download(view.getByRole("button", { name: cs.cart.file.exportXlsx }));
+        const rows =
+          brand === "akros"
+            ? [
+                ["kód", "počet"],
+                ["00Ž-A", "2"],
+                ["00Ž-B", "500"],
+              ]
+            : [
+                ["kód", "název", "množství", "jednotka"],
+                ["00Ž-A", "Profil", "2", "m"],
+                ["00Ž-B", "Profil", "500", "ks"],
+              ];
+        expect(decodeCartFile(csv)).toBe(`${rows.map((row) => row.join(";")).join("\r\n")}\r\n`);
+        const sheet = readCartXlsx(new Uint8Array(xlsx));
+        expect(sheet.kind === "read" && sheet.records.map(({ cells }) => cells)).toEqual(rows);
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+});
 
 describe("cart CSV export", () => {
+  it("round-trips the full AKROS row limit as SKUs and decimal sales quantities only", () => {
+    const lines = Array.from({ length: CART_FILE_MAX_ROWS }, (_, index) => ({
+      name: "Profil",
+      quantity: index === 0 ? 0.000001 : 1.234567,
+      sku: index === 0 ? "00012345678901234567" : `00Ž-${index}`,
+      unit: "m",
+    }));
+    const csv = toCsv(lines, "akros", "cs-CZ");
+    expect(csv.split("\r\n").slice(0, 3)).toEqual([
+      "\uFEFFkód;počet",
+      "00012345678901234567;0,000001",
+      "00Ž-1;1,234567",
+    ]);
+    expect(parseCsv(decodeCartFile(new TextEncoder().encode(csv)))).toStrictEqual({
+      invalid: [],
+      rows: lines.map(({ quantity, sku }, index) => ({ code: sku, quantity, row: index + 2 })),
+      truncated: false,
+    });
+  });
+
+  it("quotes separators and guards formula-like AKROS codes without changing their identity", () => {
+    const codes = ['=A;"Ž"', "+A", "-B", "@C"];
+    const lines = codes.map((sku) => ({ name: "Profil", quantity: 1, sku, unit: "m" }));
+    const csv = toCsv(lines, "akros", "cs-CZ");
+    expect(csv).toBe(`\uFEFFkód;počet\r\n"'=A;""Ž""";1\r\n'+A;1\r\n'-B;1\r\n'@C;1\r\n`);
+    expect(parseCsv(csv).rows.map(({ code }) => code)).toEqual(codes);
+  });
+
   it("writes a BOM, semicolons, CRLF, RFC 4180 quotes and a decimal comma", () => {
     const csv = toCsv(
       [

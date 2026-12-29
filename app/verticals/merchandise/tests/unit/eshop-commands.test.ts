@@ -2201,6 +2201,8 @@ it.effect('DOP-14/15 holds unpriced TOPTRANS until a single agreed freight charg
     for (const extra of [
       {},
       { expectedShippingPriceMinor: 59_000 },
+      { expectedShippingFromMinor: 24_000, expectedShippingPriceMinor: 0 },
+      { expectedPaymentPriceMinor: 0, expectedShippingFromMinor: 24_000 },
       { ...terms, expectedShippingPriceMinor: 24_000 },
       { ...terms, paymentMethod: 'ONLINE_GATEWAY' },
       { ...terms, shippingMethod: 'PPL' },
@@ -2408,7 +2410,16 @@ it.effect('AKROS shipping policy blocks stale card submissions and starts withou
     const orderId = EffectArray.getUnsafe(placed.state.orders, 0).id;
     const denied = yield* apply(state, configureCardServices(false), 'not-akros').pipe(Effect.flip);
     expect(isConflict(denied)).toBe(true);
-    const disabled = yield* applyParcelCommand(placed.state, configureCardServices(false));
+    const gateway = {
+      _tag: 'RecordStorefrontPayment',
+      orderId,
+      provider: 'COMGATE',
+      providerRef: 'CG-policy-1',
+    } as const;
+    const unregistered = yield* applyParcelCommand(placed.state, { ...gateway, outcome: 'PAID' }).pipe(Effect.flip);
+    expect(isConflict(unregistered)).toBe(true);
+    const registered = yield* applyParcelCommand(placed.state, { ...gateway, outcome: 'PENDING' });
+    const disabled = yield* applyParcelCommand(registered.state, configureCardServices(false));
     const start = { _tag: 'StartStorefrontPayment', clientRequestId, orderId } as const;
     const blocked = yield* applyParcelCommand(disabled.state, start);
     expect(blocked.storefrontOrder?.issues[0]?.code).toBe('ORDER_NOT_PAYABLE');

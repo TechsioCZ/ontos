@@ -119,6 +119,51 @@ it('leaves collection, handoff and documents to ERP without inferring settlement
   }
 });
 
+it('drops stale processing notices after AKROS cancellation even with payment notices switched off', () => {
+  const cancelled: AkrosOrderInput = {
+    ...order,
+    history: [
+      { after: 'Zpracovává se', at: settledAt, kind: 'STATUS' },
+      { after: 'Stornovaná', at: updatedAt, kind: 'STATUS' },
+    ],
+    status: 'CANCELLED',
+    updatedAt,
+  };
+  for (const paymentsSince of [null, createdAt]) {
+    const config = { ...options, paymentsSince };
+    expect(planAkrosOrderEmails(cancelled, config).map(({ event }) => event)).toEqual(['ORDER_CREATED']);
+    expect(
+      planAkrosOrderEmails(cancelled, { ...config, storefrontName: 'ŠroubShop' }).map(({ event }) => event),
+    ).toEqual(['ORDER_CREATED', 'CONFIRMED', 'CANCELLED']);
+  }
+});
+
+it('waits for the final TOPTRANS price before an AKROS pending notice, without hiding settlement', () => {
+  const shipping = { fromMinor: 24_000, method: 'TOPTRANS', priceMinor: 0, vatRate: 21 } as const;
+  const advance = { method: 'BANK_TRANSFER_ADVANCE', status: 'UNPAID' } as const;
+  for (const payment of [advance, { ...card, status: 'PENDING' }] as const) {
+    const provisional = { ...order, payment, shipping, totalMinor: 10_000, totalVatMinor: 1736 };
+    expect(plan(provisional).map(({ event }) => event)).toEqual(['ORDER_CREATED']);
+    expect(plan({ ...provisional, status: 'CONFIRMED', updatedAt }).map(({ event }) => event)).toEqual([
+      'ORDER_CREATED',
+      'CONFIRMED',
+    ]);
+    const final = {
+      ...provisional,
+      shipping: { ...shipping, priceMinor: 36_000 },
+      totalMinor: 46_000,
+      totalVatMinor: 7983,
+      updatedAt,
+    };
+    expect(plan(final).map(({ dedupeKey }) => dedupeKey)).toEqual([
+      `akros-order:${order.id}:ORDER_CREATED`,
+      `akros-order:${order.id}:PAYMENT_PENDING`,
+    ]);
+  }
+  const settled = { ...paid, shipping, totalMinor: 10_000, totalVatMinor: 1736 };
+  expect(plan(settled).map(({ event }) => event)).toEqual(['ORDER_CREATED', 'PAYMENT_CONFIRMED']);
+});
+
 it('keeps post-cancellation accounting and credit notes out of customer payment notices', () => {
   const decode = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema));
   const cancelled = decode({

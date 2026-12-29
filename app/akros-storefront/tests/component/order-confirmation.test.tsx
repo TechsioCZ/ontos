@@ -32,16 +32,21 @@ interface StatusBody {
   final: boolean;
   payment?: StatusPayment;
   statusLabel: string;
+  toptrans?: { amountMinor: number; currency: string; pending: boolean };
   updatedAt: string;
 }
+let statusFreight: NonNullable<StatusBody["toptrans"]> | null;
 let statusPayment: StatusPayment | null;
 let startReply: () => Response;
+let changeReply: () => Response;
 
 const receiptPolls = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/order-emails")
     .length;
 
 beforeEach(async () => {
+  changeReply = () => Response.json({}, { status: 409 });
+  statusFreight = null;
   statusPayment = null;
   startReply = () =>
     Response.json(
@@ -64,10 +69,16 @@ beforeEach(async () => {
         statusLabel: "Nová",
         updatedAt: "2026-10-27T10:00:00.000Z",
       };
+      if (statusFreight !== null) {
+        status.toptrans = statusFreight;
+      }
       if (statusPayment !== null) {
         status.payment = statusPayment;
       }
       return Response.json(status);
+    }
+    if (path === "/api/ontos/payments/comgate/change" && request.method === "POST") {
+      return changeReply();
     }
     if (path === "/api/ontos/payments/mock/start" && request.method === "POST") {
       return startReply();
@@ -187,6 +198,76 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
   expect(emailRequest?.url).toBe(
     `${network.origin}/api/ontos/order-emails?email=guest%40example.test&orderNumber=OBJ-2026-0100`,
   );
+});
+
+it("DOP-14/15: refreshes guest freight from proof only, never from a stale browser receipt", async () => {
+  const proof = {
+    clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
+    orderId: "guest-order-1",
+  };
+  window.sessionStorage.setItem(
+    "sf-guest-order",
+    JSON.stringify({
+      ...proof,
+      email: "guest@example.invalid",
+      orderNumber: "OBJ-1",
+      toptrans: { amountMinor: 99_900, currency: "CZK", pending: false },
+    }),
+  );
+  statusPayment = { label: "COD", method: "CASH_ON_DELIVERY", status: "UNPAID" };
+  statusFreight = { amountMinor: 24_000, currency: "CZK", pending: true };
+  const view = render(<GuestOrderConfirmation cardGateway orderId={proof.orderId} />);
+  const receipt = () => view.container.querySelector("[data-sf-live-order-status]")?.textContent;
+  await waitFor(() => expect(receipt()).toContain("TOPTRANS: od 240 Kč"));
+  expect(receipt()).toContain("Zatím je započtena jen cena zboží");
+  expect(receipt()).toContain("Přesnou cenu dopravy vám potvrdíme dodatečně");
+  expect(receipt()).not.toMatch(/999 Kč|zdarma|k úhradě/iu);
+  expect(screen.queryByRole("button")).toBeNull();
+  statusFreight = { amountMinor: 36_000, currency: "CZK", pending: false };
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(receipt()).toContain("TOPTRANS: 360 Kč"));
+  expect(receipt()?.match(/360 Kč/gu)).toHaveLength(1);
+  expect(receipt()).not.toMatch(/999 Kč|240 Kč|dodatečně|600 Kč/u);
+  const reads = network.requests.filter(
+    (request) => new URL(request.url).pathname === "/api/ontos/order-status",
+  );
+  expect(await Promise.all(reads.map((request) => request.json()))).toEqual([proof, proof]);
+});
+
+it("DOP-14: the signed-in confirmation shows only the goods as booked and no free shipping", () => {
+  const order: CustomerOrder = {
+    ...savedOrder,
+    contact: { ...savedOrder.contact, email: "" },
+    lines: [
+      {
+        productId: "item",
+        productName: "Item",
+        quantity: 500,
+        sku: "A",
+        unitPriceMinor: 1000,
+        vatRate: 21,
+      },
+    ],
+    payment: { label: "COD", method: "CASH_ON_DELIVERY", priceMinor: 0 },
+    pricesIncludeVat: false,
+    shipping: {
+      fromMinor: 24_000,
+      label: "Toptrans",
+      method: "TOPTRANS",
+      priceMinor: 0,
+      vatRate: 21,
+    },
+    totalMinor: 605_000,
+    totalVatMinor: 105_000,
+  };
+  render(<OrderConfirmation cardGateway order={order} />);
+  expect(screen.getByText("od 240 Kč")).toBeTruthy();
+  expect(screen.getByText(/Přesnou cenu dopravy vám potvrdíme dodatečně/u)).toBeTruthy();
+  expect(screen.getByText("Zboží s DPH bez dopravy").nextElementSibling?.textContent).toMatch(
+    /6\s050,00\sKč/u,
+  );
+  expect(document.body.textContent).not.toMatch(/zdarma|Celkem s DPH|k úhradě|6\s290/iu);
+  expect(screen.queryByRole("button")).toBeNull();
 });
 
 it("shows a guest the note the order carries", async () => {
@@ -380,4 +461,62 @@ it("tells a guest the failed card payment was not completed and opens the gatewa
     clientRequestId: "sf-12345678-1234-4234-8234-123456789abc",
     orderId: "guest-order-1",
   });
+});
+
+it("PLT-05 resumes a pending Comgate payment without offering another method", async () => {
+  await act(async () => {
+    render(
+      <OrderConfirmation
+        cardGateway
+        order={{ ...savedOrder, payment: cardPayment("PENDING") }}
+        paymentGateway="comgate"
+      />,
+    );
+  });
+  expect(screen.getByRole("button").textContent).toContain("Pokračovat v platbě");
+  expect(screen.queryByText("Změnit způsob platby")).toBeNull();
+});
+
+it("PLT-05 a guest explicitly confirms the fee and new total then refreshes the same order", async () => {
+  statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "FAILED" };
+  storeGuestReceipt();
+  const orderId = "guest-order-1";
+  const confirmation = {
+    expectedPaymentPriceMinor: 4000,
+    expectedTotalMinor: 117_000,
+    paymentMethod: "CASH_ON_DELIVERY",
+  };
+  changeReply = () => Response.json({ options: [confirmation], orderId });
+  await act(async () => {
+    render(<GuestOrderConfirmation cardGateway orderId={orderId} paymentGateway="comgate" />);
+  });
+  const change = await screen.findByRole("button", { name: "Změnit způsob platby" });
+  await act(async () => {
+    change.click();
+  });
+  const choice = await screen.findByRole("radio");
+  const confirm = screen.getByRole("button", { name: "Potvrdit změnu platby" });
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  expect(choice.closest("label")?.textContent?.replaceAll(/\s/gu, "")).toContain("40,00Kč");
+  expect(choice.closest("label")?.textContent?.replaceAll(/\s/gu, "")).toContain("1170,00Kč");
+  await act(async () => {
+    choice.click();
+  });
+  changeReply = () => {
+    statusPayment = { label: "Dobírka", method: "CASH_ON_DELIVERY", status: "UNPAID" };
+    return Response.json({ changed: confirmation, orderId });
+  };
+  await act(async () => {
+    confirm.click();
+  });
+  await waitFor(() =>
+    expect(document.querySelector("[data-sf-live-order-status]")?.textContent).toContain("Dobírka"),
+  );
+  expect(document.querySelector("[data-sf-payment-due]")).toBeNull();
+  const changes = network.requests.filter(({ url }) => url.endsWith("/comgate/change"));
+  const proof = { clientRequestId: "sf-12345678-1234-4234-8234-123456789abc", orderId };
+  expect(await Promise.all(changes.map(async (request) => await request.json()))).toEqual([
+    proof,
+    { ...proof, confirmation },
+  ]);
 });

@@ -1,6 +1,9 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "@rstest/core";
 
+import { toClientBrand } from "@/brand";
+import { akros } from "@/brand/akros";
+import { BrandProvider } from "@/brand/brand-context";
 import { AccountOverview } from "@/features/account/account-overview";
 import { MarketProvider } from "@/ontos/market-context";
 import type { ClientMarket } from "@/ontos/market-context";
@@ -54,9 +57,13 @@ const market = (locale: "cs" | "sk"): ClientMarket => ({
 const renderIn = (locale: "cs" | "sk", latest?: CustomerOrder | null, displayName?: string) =>
   render(
     <MarketProvider market={market(locale)}>
-      <AccountOverview account={account} displayName={displayName} latest={latest} />
+      <BrandProvider brand={toClientBrand(akros, locale)}>
+        <AccountOverview account={account} displayName={displayName} latest={latest} />
+      </BrandProvider>
     </MarketProvider>,
   );
+
+const summary = () => document.querySelector("dl")?.textContent?.replaceAll(/\s/gu, " ");
 
 afterEach(cleanup);
 
@@ -84,6 +91,30 @@ describe("account overview (Kai's layout on OntOS data)", () => {
       "/cs/muj-ucet",
       "/cs/muj-ucet/reklamace",
     ]);
+  });
+
+  it("DOP-14/15: labels the latest amount as goods only until freight is confirmed", () => {
+    const shipping = { label: "Toptrans", method: "TOPTRANS", vatRate: 21 };
+    const latest = {
+      ...order,
+      market: { currency: "CZK", marketCode: "AKROS-CZ", marketId: "m-cz" },
+      status: "NEW" as const,
+    };
+    renderIn("cs", { ...latest, shipping: { ...shipping, fromMinor: 24_000, priceMinor: 0 } });
+    expect(summary()).toContain("Zboží s DPH bez dopravy");
+    expect(summary()).toContain("259,50 Kč");
+    expect(summary()).toContain("TOPTRANS od 240 Kč");
+    expect(summary()).not.toMatch(/Celková cena|zdarma/iu);
+    cleanup();
+    renderIn("cs", {
+      ...latest,
+      shipping: { ...shipping, priceMinor: 36_000 },
+      totalMinor: 61_950,
+    });
+    expect(summary()).toContain("Celková cena");
+    expect(summary()).toContain("619,50 Kč");
+    expect(summary()).toContain("Z toho TOPTRANS: 360 Kč");
+    expect(summary()).not.toMatch(/240 Kč|bez dopravy|dodatečně/u);
   });
 
   it("says when there is no order yet, and when OntOS could not be read", () => {

@@ -597,6 +597,7 @@ export const cs = {
       carrierNote:
         "Rezervace dopravce, výdejní místa a termín doručení nejsou v OntOS dostupné. Volba dopravy se uloží do objednávky; automatickou expedici nezajišťuje.",
       empty: "OntOS pro tento trh teď nenabízí žádnou dopravu. Košík zůstává zachovaný.",
+      estimateNote: "Přesnou cenu dopravy vám potvrdíme dodatečně. Dobírka je v ceně dopravy.",
       free: "Zdarma",
       loading: "Načítám způsoby dopravy z OntOS…",
       methodLabel: "Způsob dopravy",
@@ -742,6 +743,14 @@ export const cs = {
       accountText:
         "Objednávku jsme předali obchodu k vyřízení. Její stav a údaje o platbě najdete ve svém účtu.",
       backToShop: "Zpět do obchodu",
+      changeFee: "Poplatek za platbu",
+      changePayment: "Změnit způsob platby",
+      changeTotal: "Celkem s DPH",
+      changeUnavailable:
+        "Způsob platby se nepodařilo ověřit. Zkontrolujte aktuální stav objednávky.",
+      checkingPayment: "Ověřuji platbu…",
+      confirmPaymentChange: "Potvrdit změnu platby",
+      continuePayment: "Pokračovat v platbě",
       createAccount: "Vytvořte si zákaznický účet",
       guestText:
         "Objednávku jsme předali obchodu k vyřízení. Její stav a průběh platby můžete sledovat v této kartě.",
@@ -750,6 +759,7 @@ export const cs = {
       pay: "Zaplatit",
       payFailed: "Platební bránu se nepodařilo otevřít. Zkuste to prosím znovu.",
       paying: "Otevírám platební bránu…",
+      paymentChanged: "Platba byla změněna.",
       paymentDueText:
         "Objednávka je uložená, ale platba kartou zatím neproběhla. Zaplatit ji můžete znovu.",
       paymentDueTitle: "Platba nebyla dokončena",
@@ -758,6 +768,8 @@ export const cs = {
       unavailableText:
         "Potvrzení objednávky bez registrace se zobrazí jen v kartě, ze které byla objednávka odeslána.",
       unavailableTitle: "Potvrzení objednávky zde není k dispozici",
+      waitingForPayment:
+        "Na potvrzení platby stále čekáme. Můžete se vrátit na bránu ke stejnému pokusu.",
     },
     postcode: "PSČ",
     pricesNotVerified:
@@ -822,6 +834,7 @@ export const cs = {
     summary: {
       delivery: deliveryTitle,
       goods: "Cena celkem",
+      goodsWithVat: "Zboží s DPH bez dopravy",
       net: "Celkem bez daně",
       title: "Shrnutí",
       toBeChosen: "Bude vybráno",

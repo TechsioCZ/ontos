@@ -287,6 +287,8 @@ export const AkrosOrderInputSchema = Schema.Struct({
   /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({
+      /** Indicative minimum, not a charge. The order totals exclude freight until it is confirmed. */
+      fromMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
       label: Schema.optionalKey(Schema.String),
       method: AkrosOrderShippingMethodSchema,
       pickupBranch: Schema.optionalKey(Schema.NonEmptyString),
@@ -300,6 +302,14 @@ export const AkrosOrderInputSchema = Schema.Struct({
   updatedAt: Schema.DateTimeUtcFromString,
 });
 export type AkrosOrderInput = typeof AkrosOrderInputSchema.Encoded;
+
+export const pendingToptransFromMinor = ({ shipping }: AkrosOrderInput): number | undefined =>
+  shipping?.method === 'TOPTRANS' &&
+  shipping.priceMinor === 0 &&
+  shipping.fromMinor !== undefined &&
+  shipping.fromMinor > 0
+    ? shipping.fromMinor
+    : undefined;
 
 /** Encoded reminder plus its issuer and current invoice evidence, read from persisted finance state. */
 export const RentReminderInputSchema = Schema.Struct({

@@ -41,6 +41,8 @@ interface CustomerOrdersFixture {
 let customerOrders: CustomerOrdersFixture;
 let onlinePayment = false;
 let pickupOffered = false;
+let toptransOffer: { fromMinor?: number; priceMinor: number } | null;
+let ownerConfirmation: Schema.JsonObject | null;
 let currency = "CZK";
 /** Issues the owner refuses the order with; null places it. */
 let ownerRefusal: Schema.JsonObject[] | null = null;
@@ -142,6 +144,20 @@ const routeRequest = async (path: string, init?: RequestInit) => {
 
 const checkoutOffer = () => {
   const base = { carrierTrackingAvailable: false, paymentAvailable: onlinePayment };
+  if (toptransOffer !== null) {
+    return {
+      ...base,
+      paymentMethods: [
+        {
+          id: "CASH_ON_DELIVERY",
+          priceMinor: 0,
+          shippingMethodIds: ["TOPTRANS"],
+          title: "Dobírka",
+        },
+      ],
+      shippingMethods: [{ id: "TOPTRANS", title: "TOPTRANS", ...toptransOffer }],
+    };
+  }
   if (pickupOffered) {
     return {
       ...base,
@@ -187,7 +203,12 @@ const checkoutOffer = () => {
 };
 
 /** The shipping price and payment fee the recap showed; the fixture's owner offers PPL at 129 Kč and free cash. */
-let shownTerms: { paymentMinor: number; shippingMinor: number; totalMinor?: number } | null = {
+let shownTerms: {
+  paymentMinor: number;
+  shippingFromMinor?: number;
+  shippingMinor: number;
+  totalMinor?: number;
+} | null = {
   paymentMinor: 0,
   shippingMinor: 12_900,
 };
@@ -201,6 +222,8 @@ beforeEach(async () => {
   customerOrders = { orders: [], totalOrders: 0 };
   onlinePayment = false;
   pickupOffered = false;
+  toptransOffer = null;
+  ownerConfirmation = null;
   currency = "CZK";
   ownerRefusal = null;
   settlement = { issues: [], lines: [], outcome: "ABANDONED" };
@@ -319,7 +342,7 @@ beforeEach(async () => {
             status: "PENDING",
           };
         }
-        return Response.json({ storefrontOrder });
+        return Response.json({ storefrontOrder: ownerConfirmation ?? storefrontOrder });
       }
       throw new Error(`Unexpected owner request: ${owner.method} ${path}`);
     }),
@@ -477,7 +500,142 @@ const verifySubmit = async (attempt: number) => {
   );
 };
 
+const sendToptrans = () =>
+  submit("", "TOPTRANS", {}, { priceExcludingVatMinor: 80, priceMinor: 97, quantity: 5000 });
+
 describe("real order boundary", () => {
+  it.each([true, false])(
+    "DOP-14 passes only the shown TOPTRANS estimate and replays it after a tariff change (signed in: %s)",
+    async (signedIn) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      authenticated = signedIn;
+      toptransOffer = { fromMinor: 24_000, priceMinor: 0 };
+      const checkout = await routeRequest("/api/ontos/checkout", {
+        headers: { "x-akros-market-locale": marketLocale },
+      });
+      expect(await checkout.json()).toMatchObject({
+        shippingMethods: [{ fromMinor: 24_000, id: "TOPTRANS", priceMinor: 0 }],
+      });
+      shownTerms = {
+        paymentMinor: 0,
+        shippingFromMinor: 24_000,
+        shippingMinor: 0,
+        totalMinor: 484_000,
+      };
+      const original = {
+        orderId: "order-0001",
+        orderNumber: "OBJ-2026-0022",
+        outcome: "PLACED",
+        payment: { method: "CASH_ON_DELIVERY", priceMinor: 0 },
+        paymentMinor: 0,
+        shippingFromMinor: 24_000,
+        shippingPriceMinor: 0,
+        totalMinor: 484_000,
+        totalVatMinor: 84_000,
+      };
+      ownerConfirmation = original;
+      const placed = await readOrderResponse(await sendToptrans());
+      expect(placed).toMatchObject({
+        shippingFromMinor: 24_000,
+        shippingPriceMinor: 0,
+        totalMinor: 484_000,
+      });
+      expect(placed.paymentRedirectUrl).toBeUndefined();
+      const { command } = await actionPayload();
+      expect(command).toMatchObject({
+        contact: { email: signedIn ? account.email : "forged@example.test" },
+        expectedPaymentPriceMinor: 0,
+        expectedShippingFromMinor: 24_000,
+        expectedShippingPriceMinor: 0,
+        expectedTotalMinor: 484_000,
+        paymentMethod: "CASH_ON_DELIVERY",
+        shippingMethod: "TOPTRANS",
+      });
+      expect(command.customerAccountId).toBe(signedIn ? account.id : undefined);
+      expect(command.partyId).toBe(signedIn ? account.partyId : undefined);
+
+      toptransOffer = { priceMinor: 36_000 };
+      ownerConfirmation = { ...original, outcome: "REPLAYED" };
+      expect(await readOrderResponse(await sendToptrans())).toEqual(placed);
+      const calls = await actions();
+      expect(calls).toHaveLength(2);
+      expect(calls[1].idempotencyKey).toBe(calls[0].idempotencyKey);
+      expect(calls[1].query).toEqual(calls[0].query);
+    },
+  );
+
+  it.each([undefined, 25_000])(
+    "leaves a missing or stale estimate (%s) to owner replay and price checks",
+    async (shippingFromMinor) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      toptransOffer = { fromMinor: 24_000, priceMinor: 0 };
+      shownTerms = { paymentMinor: 0, shippingFromMinor, shippingMinor: 0 };
+      ownerRefusal = [{ code: "SHIPPING_PRICE_CHANGED" }];
+      const response = await submit("", "TOPTRANS");
+      expect(response.status).toBe(409);
+      await expect(readOrderResponse(response)).rejects.toBeInstanceOf(CheckoutTermsError);
+      const { command } = await actionPayload();
+      if (shippingFromMinor === undefined) {
+        expect(command).not.toHaveProperty("expectedShippingFromMinor");
+        // The digest of this exact pre-estimate submission, including the original command field order.
+        const calls = await actions();
+        expect(calls[0].idempotencyKey).toBe(`sf-${clientRequestId}-1fe2307cca4fed8717b2bb3b`);
+      } else {
+        expect(command.expectedShippingFromMinor).toBe(shippingFromMinor);
+      }
+    },
+  );
+
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects malformed estimate %s without a placement",
+    async (shippingFromMinor) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      toptransOffer = { fromMinor: 24_000, priceMinor: 0 };
+      shownTerms = { paymentMinor: 0, shippingFromMinor, shippingMinor: 0 };
+      await expect(submit("", "TOPTRANS")).resolves.toMatchObject({ status: 400 });
+      expect(await actions()).toHaveLength(0);
+    },
+  );
+
+  it("refuses a TOPTRANS gateway selection without invoking the owner action", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    toptransOffer = { fromMinor: 24_000, priceMinor: 0 };
+    shownTerms = { paymentMinor: 0, shippingFromMinor: 24_000, shippingMinor: 0 };
+    await expect(
+      submit("", "TOPTRANS", { paymentMethodId: "ONLINE_GATEWAY" }),
+    ).resolves.toMatchObject({ status: 400 });
+    expect(await actions()).toHaveLength(0);
+  });
+
+  it.each([
+    { priceMinor: 0 },
+    { fromMinor: 0, priceMinor: 0 },
+    { fromMinor: 24_000, priceMinor: 36_000 },
+  ])("rejects a free or contradictory TOPTRANS offer %j", async (offer) => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    toptransOffer = offer;
+    const response = await routeRequest("/api/ontos/checkout", {
+      headers: { "x-akros-market-locale": marketLocale },
+    });
+    expect(response.status).toBe(503);
+  });
+
+  it("does not confirm free TOPTRANS when the owner's placement result lost the estimate", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    toptransOffer = { fromMinor: 24_000, priceMinor: 0 };
+    shownTerms = { paymentMinor: 0, shippingFromMinor: 24_000, shippingMinor: 0 };
+    ownerConfirmation = {
+      orderId: "order-0001",
+      orderNumber: "OBJ-2026-0022",
+      outcome: "PLACED",
+      shippingPriceMinor: 0,
+      totalMinor: 525,
+      totalVatMinor: 90,
+    };
+    await expect(submit("", "TOPTRANS")).resolves.toMatchObject({ status: 503 });
+    expect(await actions()).toHaveLength(1);
+  });
+
   it("forwards the exact cut and the accepted cutting charge on pilot checkout", async () => {
     rstest.stubEnv("ONTOS_AKROS_CUT_PILOT", "true");
     rstest.stubEnv("ULTRAMODERN_DEPLOYMENT_ENVIRONMENT", "development");

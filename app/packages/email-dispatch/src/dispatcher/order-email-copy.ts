@@ -31,6 +31,18 @@ export interface OrderEmailCopy {
   readonly numberLocale: string;
   readonly payment: string;
   readonly paymentMethods: Readonly<Record<AkrosOrderPaymentMethod, string>>;
+  readonly paymentReview: {
+    readonly advanceNote: string;
+    readonly lead: (number: string) => string;
+    readonly status: string;
+    readonly subject: (brand: string, number: string) => string;
+  };
+  readonly pendingFreight: {
+    readonly cod: string;
+    readonly estimate: (minimum: string) => string;
+    readonly goodsExclVat: string;
+    readonly goodsInclVat: string;
+  };
   readonly pickupStatus: string;
   readonly price: string;
   readonly quantity: string;
@@ -91,6 +103,18 @@ const cs: OrderEmailCopy = {
     CASH_AT_STORE: 'Platba v prodejně při převzetí',
     CASH_ON_DELIVERY: 'Dobírka (platba při převzetí)',
     ONLINE_GATEWAY: 'Platba kartou',
+  },
+  paymentReview: {
+    advanceNote: 'Pokyny k platbě vám obchodník pošle po ověření ceny a dostupnosti zboží.',
+    lead: (number) => `Za objednávku č. ${number} zatím není třeba nic platit.`,
+    status: 'Ověřujeme objednávku',
+    subject: (brand, number) => `${brand} – ověřujeme objednávku ${number}`,
+  },
+  pendingFreight: {
+    cod: 'Dobírka',
+    estimate: (minimum) => `od ${minimum} vč. DPH. Přesnou cenu dopravy potvrdíme dodatečně.`,
+    goodsExclVat: 'Zboží bez DPH',
+    goodsInclVat: 'Zboží vč. DPH',
   },
   pickupStatus: 'Připraveno k vyzvednutí',
   price: 'Cena',
@@ -175,6 +199,18 @@ const sk: OrderEmailCopy = {
     CASH_AT_STORE: 'Platba v predajni pri prevzatí',
     CASH_ON_DELIVERY: 'Dobierka (platba pri prevzatí)',
     ONLINE_GATEWAY: 'Platba kartou',
+  },
+  paymentReview: {
+    advanceNote: 'Pokyny na platbu vám obchodník pošle po overení ceny a dostupnosti tovaru.',
+    lead: (number) => `Za objednávku č. ${number} zatiaľ netreba nič platiť.`,
+    status: 'Overujeme objednávku',
+    subject: (brand, number) => `${brand} – overujeme objednávku ${number}`,
+  },
+  pendingFreight: {
+    cod: 'Dobierka',
+    estimate: (minimum) => `od ${minimum} s DPH. Presnú cenu dopravy potvrdíme dodatočne.`,
+    goodsExclVat: 'Tovar bez DPH',
+    goodsInclVat: 'Tovar s DPH',
   },
   pickupStatus: 'Pripravené na vyzdvihnutie',
   price: 'Cena',
@@ -261,6 +297,18 @@ const en: OrderEmailCopy = {
     CASH_AT_STORE: 'Cash at the store on pickup',
     CASH_ON_DELIVERY: 'Cash on delivery (pay on receipt)',
     ONLINE_GATEWAY: 'Card payment',
+  },
+  paymentReview: {
+    advanceNote: 'The merchant will send payment instructions after checking the price and availability of the goods.',
+    lead: (number) => `No payment is needed yet for order no. ${number}.`,
+    status: 'Checking your order',
+    subject: (brand, number) => `${brand} – we are checking order ${number}`,
+  },
+  pendingFreight: {
+    cod: 'Cash on delivery',
+    estimate: (minimum) => `from ${minimum} incl. VAT. We will confirm the exact shipping cost later.`,
+    goodsExclVat: 'Goods excl. VAT',
+    goodsInclVat: 'Goods incl. VAT',
   },
   pickupStatus: 'Ready for pickup',
   price: 'Price',

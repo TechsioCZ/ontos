@@ -1,9 +1,9 @@
 "use client";
 
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { useDictionary, useMoney } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import { toCsv } from "./cart-file";
-import type { CartFileHeader } from "./cart-file";
+import type { CartFileTemplate } from "./cart-file";
 import type { CartLine } from "./cart-state";
 import { CartImportDialog } from "./cart-import-dialog";
 import { useCart } from "./cart-provider";
@@ -24,16 +24,18 @@ const download = (content: BlobPart, type: string, fileName: string) => {
 /** The XLSX writer loads only on this click, so the shop's bundle does not carry it. */
 const downloadXlsx = async (
   lines: readonly CartLine[],
-  file: { fileName: string; header: CartFileHeader },
+  template: CartFileTemplate,
+  fileName: string,
 ) => {
   const { toXlsx } = await import("./cart-xlsx");
-  download(toXlsx(lines, file.header), XLSX_TYPE, `${file.fileName}.xlsx`);
+  download(toXlsx(lines, template), XLSX_TYPE, `${fileName}.xlsx`);
 };
 
 /** Cart as a file and back: CSV and XLSX export of the active cart and the import of an order list. */
 export const CartFileActions = () => {
   const cs = useDictionary();
   const { locale } = useMoney();
+  const template = useMarket()?.brand === "akros" ? "akros" : cs.cart.file.header;
   const { cart } = useCart();
   return (
     <div className="flex flex-wrap gap-(--dimension-8)" data-sf-cart-file-actions>
@@ -43,7 +45,7 @@ export const CartFileActions = () => {
             appearance="outline"
             onClick={() =>
               download(
-                toCsv(cart.lines, cs.cart.file.header, locale),
+                toCsv(cart.lines, template, locale),
                 "text/csv;charset=utf-8",
                 `${cs.cart.file.fileName}.csv`,
               )
@@ -57,7 +59,7 @@ export const CartFileActions = () => {
           <Button
             appearance="outline"
             onClick={() => {
-              void downloadXlsx(cart.lines, cs.cart.file);
+              void downloadXlsx(cart.lines, template, cs.cart.file.fileName);
             }}
             severity="secondary"
             size="sm"

@@ -274,6 +274,12 @@ export class Shop {
         if (!aside) return null;
         if (aside.getAttribute('data-sf-checkout-summary') !== 'ready') return null;
         const amounts = Array.from(aside.querySelectorAll('dl dd'), (value) => value.textContent?.trim() ?? '');
+        if (aside.querySelector('[data-sf-toptrans-estimate]')) {
+          // Pending freight is a lower bound, never part of the only visible gross amount (goods).
+          const [estimate, vat, net, goods] = amounts;
+          if (amounts.length !== 4 || !estimate || !vat || !net || !goods) return null;
+          return { goods, shippingAndPayment: '', vat, net, total: goods };
+        }
         if (amounts.length !== 5) return null;
         const [goods, shippingAndPayment, vat, net, total] = amounts;
         if (

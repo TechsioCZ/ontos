@@ -1,4 +1,4 @@
-import { FormInput, Switch } from '@app/admin-ui/form-controls';
+import { FormInput, RadioGroup, Switch } from '@app/admin-ui/form-controls';
 import { Schema } from 'effect';
 import { AkrosParcelSettingsSchema } from '@app/merchandise-storefront-contracts/akros-shipping';
 import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
@@ -44,7 +44,9 @@ const fields = [
   { decimals: 3, key: 'maxWeightGrams', label: 'Maximální hmotnost (kg, nepovinné)' },
 ] as const;
 type Field = (typeof fields)[number];
-type Tariff = Record<Field['key'], string>;
+type Tariff = Record<Field['key'], string> & {
+  readonly weightLimitScope: AkrosParcelSettings['PPL']['weightLimitScope'];
+};
 export type ParcelDraft = Record<(typeof carriers)[number], Tariff>;
 
 // Keep decimal text while editing; never round a fractional haléř or gram into a different tariff.
@@ -59,6 +61,7 @@ const tariffDraft = (value: AkrosParcelSettings['PPL']) => ({
   grossPriceMinor: decimalText(value.grossPriceMinor, 2),
   maxLengthCm: String(value.maxLengthCm),
   maxWeightGrams: value.maxWeightGrams === undefined ? '' : decimalText(value.maxWeightGrams, 3),
+  weightLimitScope: value.weightLimitScope,
 });
 export const parcelDraft = (value: AkrosParcelSettings) => ({
   DPD: tariffDraft(value.DPD),
@@ -81,8 +84,6 @@ const invalid = (field: Field, text: string) => {
   const value = units(text, field.decimals);
   return !Schema.is(AkrosParcelSettingsSchema.fields.PPL.fields[field.key])(value);
 };
-export const validParcels = (draft: ParcelDraft) =>
-  carriers.every((carrier) => fields.every((field) => !invalid(field, draft[carrier][field.key])));
 const tariffValue = (draft: Tariff) => {
   const base = {
     codMinor: units(draft.codMinor, 2),
@@ -90,12 +91,20 @@ const tariffValue = (draft: Tariff) => {
     grossPriceMinor: units(draft.grossPriceMinor, 2),
     maxLengthCm: units(draft.maxLengthCm, 0),
   };
-  return draft.maxWeightGrams === '' ? base : { ...base, maxWeightGrams: units(draft.maxWeightGrams, 3) };
+  const terms = draft.maxWeightGrams === '' ? base : { ...base, maxWeightGrams: units(draft.maxWeightGrams, 3) };
+  return draft.weightLimitScope === undefined ? terms : { ...terms, weightLimitScope: draft.weightLimitScope };
 };
 export const parcelValue = (draft: ParcelDraft): AkrosParcelSettings => ({
   DPD: tariffValue(draft.DPD),
   PPL: tariffValue(draft.PPL),
 });
+export const validParcels = (draft: ParcelDraft) => Schema.is(AkrosParcelSettingsSchema)(parcelValue(draft));
+
+const scopeLabels = {
+  parcel: 'Na každý balík zvlášť',
+  shipment: 'Na celou zásilku',
+};
+const isWeightScope = Schema.is(AkrosParcelSettingsSchema.fields.PPL.fields.weightLimitScope);
 
 const errors = {
   0: 'Zadejte celé číslo větší než nula.',
@@ -141,7 +150,37 @@ export const ParcelTariffs = ({
               />
             );
           })}
+          {readOnly ? (
+            <p>Hmotnostní limit: {scopeLabels[draft[carrier].weightLimitScope ?? 'shipment']}</p>
+          ) : (
+            <RadioGroup
+              disabled={saving}
+              name={`${carrier}-weightLimitScope`}
+              onValueChange={(weightLimitScope) => {
+                if (isWeightScope(weightLimitScope)) {
+                  onChange({ ...draft, [carrier]: { ...draft[carrier], weightLimitScope } });
+                }
+              }}
+              size="sm"
+              value={draft[carrier].weightLimitScope ?? 'shipment'}
+            >
+              <RadioGroup.Label>Hmotnostní limit</RadioGroup.Label>
+              <RadioGroup.ItemGroup>
+                {(['shipment', 'parcel'] as const).map((scope) => (
+                  <RadioGroup.Item key={scope} value={scope}>
+                    <RadioGroup.ItemHiddenInput />
+                    <RadioGroup.ItemControl />
+                    <RadioGroup.ItemText>{scopeLabels[scope]}</RadioGroup.ItemText>
+                  </RadioGroup.Item>
+                ))}
+              </RadioGroup.ItemGroup>
+            </RadioGroup>
+          )}
         </div>
+        {draft[carrier].maxWeightGrams === '' && <p>Bez zadaného limitu je nutné hmotnost ověřit.</p>}
+        {draft[carrier].maxWeightGrams !== '' && draft[carrier].weightLimitScope === 'parcel' && (
+          <p>Bez rozdělení všech položek do balíků je nutné hmotnost ověřit.</p>
+        )}
       </fieldset>
     ))}
   </div>

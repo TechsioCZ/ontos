@@ -142,7 +142,16 @@ export const storefrontStatusOf = (order: Order): StorefrontOrderStatus => {
     statusLabel: customerStatusLabels[order.status],
     updatedAt: order.updatedAt,
   } satisfies Omit<StorefrontOrderStatus, 'documents' | 'payment'>;
-  const status = documents.length === 0 ? base : { ...base, documents };
+  const { shipping } = order;
+  const amountMinor = shipping?.priceMinor === 0 ? shipping.fromMinor : shipping?.priceMinor;
+  const receipt: StorefrontOrderStatus =
+    shipping?.method === 'TOPTRANS' && amountMinor !== undefined
+      ? {
+          ...base,
+          toptrans: { amountMinor, currency: order.market?.currency ?? 'CZK', pending: shipping.priceMinor === 0 },
+        }
+      : base;
+  const status = documents.length === 0 ? receipt : { ...receipt, documents };
   return order.payment === undefined
     ? status
     : {

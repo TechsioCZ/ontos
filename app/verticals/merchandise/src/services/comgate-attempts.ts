@@ -1,11 +1,45 @@
-import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { orderCurrency, storefrontPaymentMethods } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderPayment } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RecordStorefrontPaymentCommand } from '@app/merchandise-storefront-contracts/storefront-order';
 import type { StaffOrder, StoredOrder } from '../../shared/apis/records.ts';
+import { orderTotals } from '../../shared/domain/order-totals.ts';
 
 type Attempt = NonNullable<StoredOrder['comgateAttempts']>[number];
 
-const matchesAmount = (order: StoredOrder, attempt: Attempt) =>
-  attempt.currency === orderCurrency(order) && attempt.totalMinor === order.totalMinor;
+/** The one change to the original amount that a shopper can make is the actual COD fee, possibly zero. */
+const matchesAmount = (order: StoredOrder, attempt: Attempt) => {
+  const fee = order.payment?.method === 'CASH_ON_DELIVERY' ? order.payment.priceMinor : 0;
+  return attempt.currency === orderCurrency(order) && attempt.totalMinor + fee === order.totalMinor;
+};
+
+export const beforeHandoff = (order: StoredOrder) =>
+  (order.status === 'NEW' || order.status === 'CONFIRMED' || order.status === 'PACKING') &&
+  order.erpImport === undefined &&
+  order.erpState === undefined &&
+  order.payment?.erp === undefined;
+
+const unsuccessful = (attempt: Attempt | undefined) => attempt?.status === 'FAILED' || attempt?.status === 'CANCELLED';
+const accountingOnly = (attempt: Attempt) =>
+  attempt.paidAfterCancellationAt !== undefined || attempt.paidForReviewAt !== undefined;
+
+/** No change while a retry could still charge the shopper, or on a failure without its registered transaction. */
+export const mayChangeComgatePayment = (order: StoredOrder) => {
+  const active = order.payment;
+  const attempts = order.comgateAttempts ?? [];
+  return (
+    beforeHandoff(order) &&
+    order.pricesIncludeVat === false &&
+    orderCurrency(order) === 'CZK' &&
+    active?.method === 'ONLINE_GATEWAY' &&
+    active.provider === 'COMGATE' &&
+    active.priceMinor === 0 &&
+    attempts.every(unsuccessful) &&
+    attempts.some(
+      (attempt) =>
+        attempt.providerRef === active.providerRef && attempt.status === active.status && matchesAmount(order, attempt),
+    )
+  );
+};
 
 /** A retry can supersede an unsuccessful attempt, not a payment still in flight. Only an authenticated
  * success for the original amount can bring an earlier transaction back into consideration. */
@@ -15,19 +49,22 @@ export const acceptsComgateRecord = (order: StoredOrder, { outcome, providerRef 
   if (previous !== undefined && !matchesAmount(order, previous)) {
     return false;
   }
-  if (previous?.paidAfterCancellationAt !== undefined) {
+  if (previous !== undefined && accountingOnly(previous)) {
     return outcome === 'PAID';
   }
-  if (active?.providerRef === undefined) {
+  if (active?.method !== 'ONLINE_GATEWAY') {
+    return outcome === 'PAID' && unsuccessful(previous);
+  }
+  if (active.providerRef === undefined) {
     return previous === undefined;
   }
   if (active.providerRef === providerRef) {
-    return outcome !== 'PENDING' || active.status === 'PENDING';
+    return outcome === 'PAID' || active.status === outcome || active.status === 'PENDING';
   }
   if (outcome === 'PENDING') {
     return previous === undefined && (active.status === 'FAILED' || active.status === 'CANCELLED');
   }
-  return outcome === 'PAID' && (previous?.status === 'FAILED' || previous?.status === 'CANCELLED');
+  return outcome === 'PAID' && (unsuccessful(previous) || (active.status === 'PAID' && previous?.status === 'PENDING'));
 };
 
 export const withComgateRecord = (order: StoredOrder, command: RecordStorefrontPaymentCommand): StoredOrder => {
@@ -44,42 +81,74 @@ export const withComgateRecord = (order: StoredOrder, command: RecordStorefrontP
   return { ...order, comgateAttempts };
 };
 
-/** Resolve exactly one prior transaction. Never expose the attempt ledger on the storefront. */
-export const notificationPayment = (order: StoredOrder, providerRef: string | undefined) => {
+/** Resolve exactly one prior transaction. Never expose the attempt ledger or the current COD total on the storefront. */
+export const notificationPayment = (order: StoredOrder, providerRef?: string) => {
   const active = order.payment;
-  if (active?.method !== 'ONLINE_GATEWAY') {
+  if (active === undefined) {
     return null;
-  }
-  if (providerRef === undefined) {
-    return active;
   }
   const prior = order.comgateAttempts?.find((attempt) => attempt.providerRef === providerRef);
-  if (prior !== undefined && !matchesAmount(order, prior)) {
+  if (prior === undefined) {
+    return active.method === 'ONLINE_GATEWAY' && (providerRef === undefined || active.providerRef === providerRef)
+      ? { ...active, totalMinor: order.totalMinor }
+      : null;
+  }
+  if (!matchesAmount(order, prior) || (active.provider !== undefined && active.provider !== 'COMGATE')) {
     return null;
   }
-  if (prior?.paidAfterCancellationAt !== undefined && prior.status === 'PAID') {
-    return { ...active, providerRef, status: prior.status };
-  }
-  if (active.providerRef === providerRef) {
-    return active;
-  }
-  if (
-    active.provider !== 'COMGATE' ||
-    active.status === 'PAID' ||
-    (prior?.status !== 'FAILED' && prior?.status !== 'CANCELLED')
-  ) {
-    return null;
-  }
-  return { ...active, providerRef, status: prior.status };
+  return {
+    ...storefrontPaymentMethods.ONLINE_GATEWAY,
+    method: 'ONLINE_GATEWAY' as const,
+    provider: 'COMGATE' as const,
+    providerRef: prior.providerRef,
+    status: prior.status,
+    totalMinor: prior.totalMinor,
+  };
 };
 
-/** Record a confirmed receipt against the registered attempt only. The cancelled order stays unpaid and closed. */
-export const paymentAfterCancellation = (
+/** Remove only a booked COD charge. Other settlements, handoffs or inconsistent VAT totals require human review. */
+const paidInsteadOfCod = (order: StoredOrder): OrderPayment | undefined => {
+  const { payment } = order;
+  if (
+    payment?.method !== 'CASH_ON_DELIVERY' ||
+    payment.status !== 'UNPAID' ||
+    !beforeHandoff(order) ||
+    order.pricesIncludeVat !== false ||
+    (order.shipping?.method !== 'DPD' && order.shipping?.method !== 'PPL')
+  ) {
+    return undefined;
+  }
+  const booked = orderTotals(order);
+  const card = { ...storefrontPaymentMethods.ONLINE_GATEWAY, method: 'ONLINE_GATEWAY' as const };
+  return booked.totalMinor === order.totalMinor &&
+    booked.totalVatMinor === order.totalVatMinor &&
+    orderTotals({ ...order, payment: card }).totalMinor === order.totalMinor - payment.priceMinor
+    ? card
+    : undefined;
+};
+
+/** Decide at write time, under the order lock. A prior read cannot prove that the carrier still has not taken it. */
+export const comgateDisposition = (order: StoredOrder, command: RecordStorefrontPaymentCommand) => {
+  const previous = order.comgateAttempts?.find((attempt) => attempt.providerRef === command.providerRef);
+  if (previous === undefined && command.outcome !== 'PENDING') {
+    return 'unregistered';
+  }
+  if (command.outcome !== 'PAID') {
+    return 'active';
+  }
+  if (previous?.paidForReviewAt !== undefined || order.payment?.status === 'PAID' || !beforeHandoff(order)) {
+    return 'accounting';
+  }
+  return order.payment?.method === 'ONLINE_GATEWAY' ? 'active' : (paidInsteadOfCod(order) ?? 'accounting');
+};
+
+/** A verified receipt is not a second sale, a carrier instruction, or a refund. Keep its original disposition on replay. */
+export const accountingReceipt = (
   order: StoredOrder,
   command: RecordStorefrontPaymentCommand,
   now: StoredOrder['updatedAt'],
 ): StoredOrder | undefined => {
-  if (order.status !== 'CANCELLED' || command.provider !== 'COMGATE' || command.outcome !== 'PAID') {
+  if (command.provider !== 'COMGATE' || command.outcome !== 'PAID') {
     return undefined;
   }
   const attempts = order.comgateAttempts ?? [];
@@ -87,13 +156,14 @@ export const paymentAfterCancellation = (
   if (paid === undefined || !matchesAmount(order, paid)) {
     return undefined;
   }
-  if (paid.paidAfterCancellationAt !== undefined) {
+  if (accountingOnly(paid)) {
     return order;
   }
+  const receipt = order.status === 'CANCELLED' ? { paidAfterCancellationAt: now } : { paidForReviewAt: now };
   return {
     ...order,
     comgateAttempts: attempts.map((attempt) =>
-      attempt === paid ? { ...attempt, paidAfterCancellationAt: now, status: command.outcome } : attempt,
+      attempt === paid ? { ...attempt, ...receipt, status: command.outcome } : attempt,
     ),
     updatedAt: now,
   };
@@ -105,14 +175,14 @@ export const staffOrderOf = ({
   comgateAttempts,
   ...order
 }: StoredOrder): StaffOrder => {
-  if (order.status !== 'CANCELLED' || comgateAttempts === undefined) {
-    return order;
-  }
-  const paymentsAfterCancellation = comgateAttempts.flatMap(
-    ({ currency, paidAfterCancellationAt, providerRef, status, totalMinor }) =>
-      paidAfterCancellationAt === undefined || status !== 'PAID'
-        ? []
-        : [{ currency, paidAt: paidAfterCancellationAt, providerRef, totalMinor }],
-  );
-  return paymentsAfterCancellation.length === 0 ? order : { ...order, paymentsAfterCancellation };
+  const receipts = (key: 'paidAfterCancellationAt' | 'paidForReviewAt') =>
+    (comgateAttempts ?? []).flatMap((attempt) => {
+      const paidAt = attempt[key];
+      const { currency, providerRef, status, totalMinor } = attempt;
+      return paidAt === undefined || status !== 'PAID' ? [] : [{ currency, paidAt, providerRef, totalMinor }];
+    });
+  const paymentsAfterCancellation = receipts('paidAfterCancellationAt');
+  const paymentsForReview = receipts('paidForReviewAt');
+  const checked = paymentsAfterCancellation.length === 0 ? order : { ...order, paymentsAfterCancellation };
+  return paymentsForReview.length === 0 ? checked : { ...checked, paymentsForReview };
 };

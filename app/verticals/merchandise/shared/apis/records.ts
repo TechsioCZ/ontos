@@ -285,13 +285,16 @@ const comgateAmountFields = {
   totalMinor: MinorAmountSchema,
 };
 
+const accountingReceipts = Schema.Struct({ ...comgateAmountFields, paidAt: Schema.DateTimeUtcFromString }).pipe(
+  Schema.Array,
+  Schema.optionalKey,
+);
+
 /** A verified receipt for accounting, not an instruction to ship or a claim that a refund was issued. */
 const StaffOrderSchema = Schema.Struct({
   ...OrderSchema.fields,
-  paymentsAfterCancellation: Schema.Struct({ ...comgateAmountFields, paidAt: Schema.DateTimeUtcFromString }).pipe(
-    Schema.Array,
-    Schema.optionalKey,
-  ),
+  paymentsAfterCancellation: accountingReceipts,
+  paymentsForReview: accountingReceipts,
 });
 export type StaffOrder = typeof StaffOrderSchema.Type;
 
@@ -302,6 +305,7 @@ export const StoredOrderSchema = Schema.Struct({
   comgateAttempts: Schema.Struct({
     ...comgateAmountFields,
     paidAfterCancellationAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    paidForReviewAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     status: StorefrontPaymentOutcomeSchema,
   }).pipe(Schema.Array, Schema.optionalKey),
 });

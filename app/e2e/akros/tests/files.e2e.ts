@@ -8,9 +8,50 @@ declare global {
   }
 }
 
+// Check the download before the importer's permissive column selection can hide extra fields.
+const exportedRows = async () => {
+  const file = await window.cartDownload;
+  if (!file) {
+    throw new Error('Missing cart download');
+  }
+  if (file.name.endsWith('.csv')) {
+    // Both fixture SKUs are digits, so neither cell needs CSV quoting.
+    return (await file.text())
+      .trim()
+      .split('\r\n')
+      .map((row) => row.split(';'));
+  }
+
+  // The storefront writes a single sheet with inline strings and numbers in a non-streaming ZIP.
+  const zip = new DataView(await file.arrayBuffer());
+  let offset = 0;
+  while (zip.getUint32(offset, true) === 0x04_03_4b_50) {
+    const size = zip.getUint32(offset + 18, true);
+    const nameStart = offset + 30;
+    const nameEnd = nameStart + zip.getUint16(offset + 26, true);
+    const dataStart = nameEnd + zip.getUint16(offset + 28, true);
+    const path = await file.slice(nameStart, nameEnd).text();
+    if (path === 'xl/worksheets/sheet1.xml') {
+      const part = file.slice(dataStart, dataStart + size);
+      const xml =
+        zip.getUint16(offset + 8, true) === 0
+          ? await part.text()
+          : await new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      const sheet = new DOMParser().parseFromString(xml, 'application/xml');
+      return Array.from(sheet.querySelectorAll('row'), (row) =>
+        Array.from(row.querySelectorAll('c'), (cell) => cell.textContent),
+      );
+    }
+    offset = dataStart + size;
+  }
+  throw new Error('Missing cart worksheet');
+};
+
 const chooseFile = async () => {
   const input = document.querySelector<HTMLInputElement>('[data-sf-cart-import] input[type=file]');
-  if (!input || !window.cartDownload) throw new Error('Missing file input or download');
+  if (!input || !window.cartDownload) {
+    throw new Error('Missing file input or download');
+  }
   const transfer = new DataTransfer();
   transfer.items.add(await window.cartDownload);
   input.files = transfer.files;
@@ -21,10 +62,10 @@ for (const format of ['CSV', 'XLSX']) {
   test(
     `${format} restores two exported cart lines in an empty cart`,
     { tags: ['akros-next'] },
-    async ({ shop, browser, screen }) => {
+    async ({ browser, screen, shop }) => {
       const lines = [
-        { sku: CATALOG.product.variantCode, quantity: 3 },
-        { sku: '10093300020008', quantity: 7 },
+        { quantity: 3, sku: CATALOG.product.variantCode },
+        { quantity: 7, sku: '10093300020008' },
       ];
       await shop.openProduct(CATALOG.product.slug);
       const labels: string[] = [];
@@ -43,7 +84,7 @@ for (const format of ['CSV', 'XLSX']) {
             const link = event.target;
             if (isAnchor(link) && link.download && link.href.startsWith('blob:')) {
               window.cartDownload = fetch(link.href)
-                .then((response) => response.blob())
+                .then(async (response) => response.blob())
                 .then((blob) => new File([blob], link.download, { type: blob.type }));
             }
           },
@@ -53,10 +94,15 @@ for (const format of ['CSV', 'XLSX']) {
       });
       await screen.getByRole('button', `Stáhnout košík (${format})`).click();
       await expect
-        .poll(() => browser.evaluate(async () => (await window.cartDownload)?.name ?? null))
+        .poll(async () => browser.evaluate(async () => (await window.cartDownload)?.name ?? null))
         .toBe(`košík.${format.toLowerCase()}`);
-      for (const label of labels) await screen.getByRole('button', `Odebrat ${label}`).click();
-      await expect.poll(() => shop.storedCart()).toEqual([]);
+      const [header, ...rows] = await browser.evaluate(exportedRows);
+      expect(header).toEqual(['kód', 'počet']);
+      expect(rows.sort()).toEqual(lines.map(({ quantity, sku }) => [sku, String(quantity)]));
+      for (const label of labels) {
+        await screen.getByRole('button', `Odebrat ${label}`).click();
+      }
+      await expect.poll(async () => shop.storedCart()).toEqual([]);
       await screen.getByRole('button', 'Importovat ze souboru').click();
       await browser.locator('[data-sf-cart-import]').waitFor();
       await browser.evaluate(chooseFile);
@@ -64,7 +110,7 @@ for (const format of ['CSV', 'XLSX']) {
       await expect
         .poll(async () =>
           (await shop.storedCart())
-            .map(({ sku, quantity }) => ({ sku, quantity }))
+            .map(({ quantity, sku }) => ({ quantity, sku }))
             .sort((a, b) => a.sku.localeCompare(b.sku)),
         )
         .toEqual(lines);
@@ -75,7 +121,7 @@ for (const format of ['CSV', 'XLSX']) {
 test(
   'import preview identifies an unknown SKU and explains its rejection',
   { tags: ['akros-next'] },
-  async ({ shop, screen, browser, me }) => {
+  async ({ browser, me, screen, shop }) => {
     await shop.open('/cs/kosik');
     await screen.getByRole('button', 'Importovat ze souboru').click();
     await browser.locator('[data-sf-cart-import]').waitFor();
@@ -89,7 +135,7 @@ test(
     await browser.evaluate(chooseFile);
     const row = browser
       .locator('[data-sf-cart-import-preview] tbody tr')
-      .filter({ has: screen.getByRole('cell', { name: sku, exact: true }) });
+      .filter({ has: screen.getByRole('cell', { exact: true, name: sku }) });
     await expect(row).toHaveAttribute('data-status', 'unknown');
     await expect(browser.locator('[role="dialog"]:has([data-sf-cart-import-preview]) button + button')).toBeDisabled();
   },

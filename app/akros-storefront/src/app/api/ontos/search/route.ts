@@ -8,6 +8,7 @@ import { getBrandId } from "@/brand/market-policy";
 import { requestChannel } from "@/ontos/channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { Option, Result, Schema } from "effect";
+import { constUndefined } from "effect/Function";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { guard, jsonValue, problem, requestDictionary } from "@/ontos/http";
@@ -21,9 +22,8 @@ import type { RemoteContentSuggestion, RemoteSearchResponse } from "@/ontos/sear
 import { readSearchVariantMatches } from "@/ontos/search-variants";
 
 /**
- * A header search answers within this long. A part not read by then (a new term's shop catalogue page or the tree
- * while the owners are slow) is left out and the answer says so (`partial`): the header shows it, asks again, and the
- * shared read that goes on in the background answers that ask.
+ * The header shows ready hits and retries a partial answer within its retry budget. Shared catalogue reads
+ * can finish in the background; public content is read afresh on the next request.
  */
 const SEARCH_WAIT_MS = 600;
 
@@ -43,8 +43,11 @@ const contentSuggestions = async (query: string, operation: Operation) => {
   const { locale } = await getActiveMarketEntry(marketReadsFor(operation));
   const raw = await storefrontRead("/search-suggestions", { locale, query }, { operation });
   const decoded = Schema.decodeUnknownResult(StorefrontSearchSuggestionsResponseSchema)(raw);
+  if (Result.isFailure(decoded)) {
+    throw new Error("Invalid storefront content suggestions");
+  }
   const content: RemoteContentSuggestion[] = [];
-  if (Result.isFailure(decoded) || decoded.success.state !== "suggestions") {
+  if (decoded.success.state !== "suggestions") {
     return content;
   }
   const group = decoded.success.groups.find((entry) => entry.group === "CONTENT");
@@ -86,8 +89,7 @@ export const POST = async (request: Request) => {
         headers: noStore,
       });
     }
-    // The shop catalogue and its tree are read side by side, never after each other, and neither holds the answer
-    // longer than SEARCH_WAIT_MS.
+    // Only an unanswered read is undefined. Skipped, disabled and successfully empty content are complete.
     const akrosChannel = getBrandId() === "akros" ? await requestChannel() : undefined;
     const [shared, tree, content] = await Promise.all([
       answeredWithin(
@@ -99,8 +101,8 @@ export const POST = async (request: Request) => {
       ),
       answeredWithin(getCategoryTree("", { operation: lifetime }), SEARCH_WAIT_MS),
       akrosChannel === "B2C"
-        ? answeredWithin(contentSuggestions(term, lifetime), SEARCH_WAIT_MS).catch(() => [])
-        : undefined,
+        ? answeredWithin(contentSuggestions(term, lifetime), SEARCH_WAIT_MS).catch(constUndefined)
+        : [],
     ]);
     // A signed-in customer's own group prices: read after the shared page, never within its wait.
     const page = shared && (await withCustomerPrices(shared, lifetime));
@@ -123,7 +125,7 @@ export const POST = async (request: Request) => {
     if (content !== undefined && content.length > 0) {
       response.content = content;
     }
-    if (page === undefined || tree === undefined) {
+    if (page === undefined || tree === undefined || content === undefined) {
       response.partial = true;
     }
     return Response.json(response, { headers: noStore });

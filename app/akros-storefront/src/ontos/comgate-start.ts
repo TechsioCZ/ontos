@@ -2,14 +2,14 @@ import { isIP } from "node:net";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Effect, Option, Schema, Match } from "effect";
 import "server-only";
-import { portalCookie, readAccount } from "@/ontos/account";
+import { PaymentIdentitySchema, paymentProof } from "@/ontos/payment-proof";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { createComgatePayment, isComgateCurrency } from "@/ontos/comgate";
 import { getConfig } from "@/ontos/config";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
 import { localizeHref } from "@/ontos/market-locale";
 import { startOnlinePayment } from "@/ontos/mock-payment";
-import type { PaymentRefusal, PaymentStartProof } from "@/ontos/mock-payment";
+import type { PaymentRefusal } from "@/ontos/mock-payment";
 import type { OnlinePaymentOrder } from "@/ontos/order-model";
 import { recordStorefrontPayment } from "@/ontos/payment-order";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -17,15 +17,7 @@ import { storefrontRuntime } from "@/ontos/runtime";
 const TRANS_ID = /^[A-Za-z0-9._~-]{1,64}$/u;
 const COMGATE_EMERGENCY_REDIRECT = "https://payments.comgate.cz";
 
-const decodeStart = Schema.decodeUnknownOption(
-  Schema.Struct({
-    /** A guest proves the order by its secret submission id; a signed-in customer by the portal session. */
-    clientRequestId: Schema.optionalKey(
-      Schema.String.check(Schema.isPattern(/^sf-[a-f0-9-]{36}$/u)),
-    ),
-    orderId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{8,120}$/u)),
-  }),
-);
+const decodeStart = Schema.decodeUnknownOption(PaymentIdentitySchema);
 
 /** OntOS's reason for opening no payment, as the shopper reads it. */
 const refusalAnswers = {
@@ -96,25 +88,12 @@ export const startComgatePayment = async (
     }
     const market = await getActiveMarket(marketReadsFor(lifetime));
     const options = { operation: lifetime };
-    let proof: PaymentStartProof;
-    if (input.clientRequestId === undefined) {
-      const cookie = request.headers.get("cookie");
-      const account = await readAccount(requestOrigin(request), cookie, {
-        ...options,
-        responseHeaders,
-      });
-      if (account === null) {
-        return Response.json(
-          { message: t.server.payment.notFound },
-          { headers: responseHeaders, status: 404 },
-        );
-      }
-      proof = {
-        customerAccountId: account.id,
-        shopper: { cookie: portalCookie(cookie), origin: requestOrigin(request) },
-      };
-    } else {
-      proof = { clientRequestId: input.clientRequestId };
+    const proof = await paymentProof(request, input.clientRequestId, lifetime, responseHeaders);
+    if (proof === null) {
+      return Response.json(
+        { message: t.server.payment.notFound },
+        { headers: responseHeaders, status: 404 },
+      );
     }
     const started = await startOnlinePayment(input.orderId, market.marketId, proof, options);
     if ("refused" in started) {

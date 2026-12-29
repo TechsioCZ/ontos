@@ -20,12 +20,13 @@ export const erpReportingOf = (records: Pick<OrderTotals, 'erpReportedOrderCount
  * server's WAITING filter reads the same rule.
  */
 export const orderWaitsForErp = (
-  order: Pick<Order, 'erpImport' | 'payment' | 'status'>,
+  order: Pick<Order, 'erpImport' | 'payment' | 'shipping' | 'status'>,
   erpReporting: boolean,
 ): boolean =>
   erpReporting &&
   order.erpImport === undefined &&
   order.status !== 'CANCELLED' &&
+  order.shipping?.fromMinor === undefined &&
   paymentAllowsErpExport(order.payment);
 
 /** The lines the ERP refused in its last report; none unless that report was a refusal that named lines. */
@@ -49,7 +50,7 @@ export const erpWaitAge = (order: ErpWaitClock, now: DateTime.Utc): Duration.Dur
 
 /** A waiting order is overdue once it has waited longer than the integrator's pulls should take. */
 export const orderErpOverdue = (
-  order: Pick<Order, 'createdAt' | 'erpImport' | 'payment' | 'status'>,
+  order: Pick<Order, 'createdAt' | 'erpImport' | 'payment' | 'shipping' | 'status'>,
   erpReporting: boolean,
   now: DateTime.Utc,
 ): boolean =>

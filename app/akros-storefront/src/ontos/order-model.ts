@@ -101,6 +101,7 @@ export interface CustomerOrder {
   };
   pricesIncludeVat?: boolean;
   shipping?: {
+    fromMinor?: number;
     label: string;
     method: string;
     pickupBranch?: AkrosPickupBranch;
@@ -148,7 +149,11 @@ export const isOnlinePaymentDue = ({
   payment,
   status,
 }: Pick<OnlinePaymentOrder, "payment" | "status">) =>
-  payment?.method === "ONLINE_GATEWAY" && payment.status !== "PAID" && status !== "CANCELLED";
+  payment?.method === "ONLINE_GATEWAY" &&
+  payment.status !== "PAID" &&
+  status !== "CANCELLED" &&
+  status !== "SHIPPED" &&
+  status !== "DELIVERED";
 
 /** Amounts of a saved order are in the currency of the market it was placed in. */
 export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat => ({

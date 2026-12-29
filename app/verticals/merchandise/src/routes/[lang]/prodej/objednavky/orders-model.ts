@@ -22,12 +22,17 @@ const nextStatuses = {
   SHIPPED: ['DELIVERED'],
 } satisfies Record<OrderStatus, readonly OrderStatus[]>;
 
-/** Statuses an order can move to. The forward step comes first; it is the primary action. */
-export const transitionsFrom = (status: OrderStatus): readonly OrderStatus[] => nextStatuses[status];
+type OrderProgress = Pick<Order, 'shipping' | 'status'>;
+
+/** Unconfirmed freight prevents every forward step, but never removes a legal cancellation. */
+export const transitionsFrom = ({ shipping, status }: OrderProgress): readonly OrderStatus[] => {
+  const next = nextStatuses[status];
+  return shipping?.fromMinor === undefined ? next : next.filter((target) => target === 'CANCELLED');
+};
 
 /** A bulk choice must be legal for every selected order, including selections spanning pages. */
-export const commonOrderTransitions = (orders: readonly Pick<Order, 'status'>[]): readonly OrderStatus[] => {
-  const allowed = orders.map((order) => new Set(transitionsFrom(order.status)));
+export const commonOrderTransitions = (orders: readonly OrderProgress[]): readonly OrderStatus[] => {
+  const allowed = orders.map((order) => new Set(transitionsFrom(order)));
   return orders.length === 0 ? [] : orderStatuses.filter((next) => allowed.every((statuses) => statuses.has(next)));
 };
 

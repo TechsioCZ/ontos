@@ -13,13 +13,43 @@ export const XLSX_MAX_BYTES = 2 * 1024 * 1024;
 /** Largest number of sheet rows (header included) an XLSX upload may carry; a bigger sheet is refused. */
 export const XLSX_MAX_ROWS = 5000;
 
-/** Column titles of an exported cart, in the shopper's language. */
-export interface CartFileHeader {
-  code: string;
-  name: string;
-  quantity: string;
-  unit: string;
-}
+/** AKROS exchanges a fixed order list. Other storefronts export a localized, descriptive cart. */
+export type CartFileTemplate =
+  | "akros"
+  | {
+      code: string;
+      name: string;
+      quantity: string;
+      unit: string;
+    };
+
+export type CartFileLine = Pick<CartLine, "name" | "quantity" | "sku" | "unit" | "variantLabel">;
+export type CartFileCell = { text: string } | { quantity: number };
+
+/** Both writers share the same columns. Only sales quantities are numbers; even digit-only SKUs are text. */
+export const cartFileRows = (
+  lines: readonly CartFileLine[],
+  template: CartFileTemplate,
+): CartFileCell[][] => {
+  if (template === "akros") {
+    return [
+      [{ text: "kód" }, { text: "počet" }],
+      ...lines.map(({ quantity, sku }) => [{ text: sku }, { quantity }]),
+    ];
+  }
+  return [
+    [template.code, template.name, template.quantity, template.unit].map((text) => ({ text })),
+    ...lines.map(({ name, quantity, sku, unit, variantLabel }) => [
+      { text: sku },
+      {
+        text:
+          variantLabel === undefined || variantLabel === "" ? name : `${name} – ${variantLabel}`,
+      },
+      { quantity },
+      { text: unit },
+    ]),
+  ];
+};
 
 const formulaStart = /^[=+\-@\t\r]/u;
 
@@ -29,48 +59,21 @@ const csvCell = (value: string, text = false) => {
   return /[";\r\n]/u.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 };
 
-/** One exported cart line: the storefront code, the name with the variant, the quantity and the unit. */
-export interface CartFileItem {
-  code: string;
-  name: string;
-  quantity: number;
-  unit: string;
-}
-
-/** The cart lines as the file carries them, shared by the CSV and the XLSX export. */
-export const cartFileItems = (
-  lines: readonly Pick<CartLine, "name" | "quantity" | "sku" | "unit" | "variantLabel">[],
-): CartFileItem[] =>
-  lines.map((line) => ({
-    code: line.sku,
-    name:
-      line.variantLabel === undefined || line.variantLabel === ""
-        ? line.name
-        : `${line.name} – ${line.variantLabel}`,
-    quantity: line.quantity,
-    unit: line.unit,
-  }));
-
-/**
- * The cart as a CSV file for Czech/Slovak spreadsheets: UTF-8 with BOM, `;` separated, CRLF rows, quantities in the
- * shopper's number format. Columns: code (the storefront SKU), name (with the variant), quantity, unit.
- */
+/** UTF-8 with BOM, semicolon-separated CRLF rows and quantities in the shopper's number format. */
 export const toCsv = (
-  lines: readonly Pick<CartLine, "name" | "quantity" | "sku" | "unit" | "variantLabel">[],
-  header: CartFileHeader,
+  lines: readonly CartFileLine[],
+  template: CartFileTemplate,
   locale: string,
 ) => {
   const quantity = new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false });
-  const rows = [
-    [header.code, header.name, header.quantity, header.unit].map((cell) => csvCell(cell)),
-    ...cartFileItems(lines).map((item) => [
-      csvCell(item.code, true),
-      csvCell(item.name, true),
-      quantity.format(item.quantity),
-      csvCell(item.unit, true),
-    ]),
-  ];
-  return `\uFEFF${rows.map((row) => row.join(";")).join("\r\n")}\r\n`;
+  const rows = cartFileRows(lines, template).map((row, index) =>
+    row
+      .map((cell) =>
+        "quantity" in cell ? quantity.format(cell.quantity) : csvCell(cell.text, index > 0),
+      )
+      .join(";"),
+  );
+  return `\uFEFF${rows.join("\r\n")}\r\n`;
 };
 
 /** One data row of an imported file; `row` is the 1-based line of the file a spreadsheet shows. */

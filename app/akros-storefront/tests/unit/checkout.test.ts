@@ -9,6 +9,7 @@ import {
   ORDER_NOTE_MAX_LENGTH,
   parseCheckoutDraft,
   selectDelivery,
+  shownPaymentsOf,
   validateAddresses,
   validateMethods,
 } from "@/features/checkout/checkout-state";
@@ -310,6 +311,60 @@ describe("shipping offers for the priced cart", () => {
       methods: [{ priceMinor: 0 }],
       paymentMethods: [{ priceMinor: 0 }],
     });
+  });
+  it("includes COD in TOPTRANS freight without treating the estimate as free shipping or a charge", () => {
+    const toptrans = { fromMinor: 24_000, id: "TOPTRANS", priceMinor: 0, title: "Toptrans" };
+    const freight = {
+      methods: [...methods, toptrans],
+      paymentMethods: [
+        ...feePaymentMethods,
+        { ...paymentMethods[0], priceMinor: 4000, shippingMethodIds: ["PPL", "TOPTRANS"] },
+      ],
+    };
+    const draft = { ...validDraft(), deliveryId: toptrans.id };
+    const options = shippingForCart(freight, cart, draft.deliveryId);
+    expect(options).not.toBeNull();
+    const payments = options?.paymentMethods ?? [];
+    expect(shownPaymentsOf(draft, freight.methods, payments)).toMatchObject({
+      payments: [{ id: "CASH_ON_DELIVERY", priceMinor: 0 }],
+      selectedId: "CASH_ON_DELIVERY",
+    });
+    expect(getCheckoutTotals(cart, draft, freight.methods, payments)).toMatchObject({
+      payment: 0,
+      shipping: 0,
+      shippingFromMinor: 24_000,
+      subtotal: 61,
+      total: null,
+    });
+    const parcel = shippingForCart({ ...freight, parcelTariffs: offer.parcelTariffs }, cart, "PPL");
+    const back = selectDelivery(draft, "PPL", payments);
+    const totals = getCheckoutTotals(cart, back, parcel?.methods ?? [], parcel?.paymentMethods);
+    expect(totals.shippingFromMinor).toBeUndefined();
+    expect(totals).toMatchObject({ payment: 4000, shipping: 13_000 });
+    expect(shippingForCart(freight, cart, "PPL")).toBe(freight);
+  });
+  it("keeps the parcel COD rates and excludes COD from the owner's Smart offers", () => {
+    const offers = {
+      ...offer,
+      methods: ["PPL", "DPD", "PPL_SMART"].map((id) => ({ id, priceMinor: 0, title: id })),
+      paymentMethods: [{ ...paymentMethods[0], shippingMethodIds: ["PPL", "DPD"] }],
+    };
+    for (const [deliveryId, shipping, payment] of [
+      ["PPL", 13_000, 4000],
+      ["DPD", 15_000, 5000],
+    ] as const) {
+      const options = shippingForCart(offers, cart, deliveryId);
+      const draft = { ...validDraft(), deliveryId };
+      expect(
+        getCheckoutTotals(cart, draft, options?.methods ?? [], options?.paymentMethods),
+      ).toMatchObject({
+        payment,
+        shipping,
+      });
+    }
+    const smart = selectDelivery(validDraft(), "PPL_SMART", offers.paymentMethods);
+    expect(shownPaymentsOf(smart, offers.methods, offers.paymentMethods).payments).toEqual([]);
+    expect(smart.paymentMethodId).toBe("");
   });
   it("allows an unknown weight but respects every known limit and leaves other market offers unchanged", () => {
     expect(price(100, 1200)?.methods).toHaveLength(1);

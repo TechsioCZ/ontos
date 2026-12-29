@@ -183,3 +183,21 @@ it.live('shows the amount and reference for accounting when payment reached a ca
     expect(text()).not.toContain('Čeká na zaplacení');
   }).pipe(Effect.provide(network)),
 );
+
+it.live('shows the original card receipt separately from COD, without implying a refund or changing collection', () =>
+  Effect.gen(function* reviewPayment() {
+    const order = storefrontOrder(billingAddress);
+    const review = {
+      ...order,
+      payment: { label: 'Dobírka', method: 'CASH_ON_DELIVERY', priceMinor: 4000, status: 'UNPAID' },
+      paymentsForReview: [{ currency: 'CZK', paidAt: order.createdAt, providerRef: 'CG-REVIEW', totalMinor: 113_000 }],
+      status: 'SHIPPED',
+      totalMinor: 117_000,
+    } as const;
+    yield* mountDetail(review);
+    expect(text()).toContain('CG-REVIEW');
+    expect(text()).toContain('Dobírka');
+    expect(text()).toContain('peníze nebyly vráceny');
+    expect(text()).not.toContain('Předat účetní k vrácení');
+  }).pipe(Effect.provide(network)),
+);

@@ -27,6 +27,8 @@ import { cartPurchaseTerms } from "./purchase-constraints";
 import type { CartState, CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
 import { readChargedCartProducts } from "./catalog-server";
+import { ShippingFromMinorSchema } from "./cart-quote";
+import { isShippingPrice } from "./checkout-options";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
 import { storefrontAction } from "./gateway";
 import { isOrderMinimum, ownerIssueText } from "./owner-issues";
@@ -163,6 +165,7 @@ interface QuoteLineIssue {
 interface QuoteTotals {
   netMinor: number;
   paymentMinor: number;
+  shippingFromMinor?: number;
   /** null = no supported shipping method chosen yet, so the totals cover goods only. */
   shippingMinor: number | null;
   totalMinor: number;
@@ -195,7 +198,8 @@ const dryRunVerdict = Schema.Struct({
   ),
   outcome: Schema.Literals(["VALID", "REJECTED"]),
   paymentMinor: Schema.optional(Schema.Number),
-  shippingPriceMinor: Schema.optional(Schema.Number),
+  shippingFromMinor: Schema.optionalKey(ShippingFromMinorSchema),
+  shippingPriceMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   totalMinor: Schema.optional(Schema.Unknown),
   totalVatMinor: Schema.optional(Schema.Unknown),
 });
@@ -323,7 +327,7 @@ const ownerDryRun = async (
   if (Option.isNone(verdict)) {
     throw new QuoteVerdictError();
   }
-  return { order: verdict.value, shippingIncluded: method !== undefined };
+  return verdict.value;
 };
 
 const lineIssue = (
@@ -644,7 +648,8 @@ const applyCutOffers = (
 
 const quoteTotals = (
   order: typeof dryRunVerdict.Type,
-  shippingIncluded: boolean,
+  method: ShippingMethod | undefined,
+  paymentMethod: QuotePaymentMethod | undefined,
   belowMinimum: boolean,
 ): QuoteTotals | null => {
   const { totalMinor, totalVatMinor } = order;
@@ -657,19 +662,30 @@ const quoteTotals = (
   ) {
     return null;
   }
-  return {
+  if (
+    !isShippingPrice(method, order.shippingPriceMinor, order.shippingFromMinor) ||
+    (order.shippingFromMinor !== undefined &&
+      (paymentMethod === "ONLINE_GATEWAY" || paymentMinor !== 0))
+  ) {
+    throw new QuoteVerdictError();
+  }
+  const totals = {
     netMinor: totalMinor - totalVatMinor,
     paymentMinor,
-    shippingMinor: shippingIncluded ? (order.shippingPriceMinor ?? 0) : null,
+    shippingMinor: method === undefined ? null : (order.shippingPriceMinor ?? 0),
     totalMinor,
     totalVatMinor,
   };
+  return order.shippingFromMinor === undefined
+    ? totals
+    : { ...totals, shippingFromMinor: order.shippingFromMinor };
 };
 
 /** A refusal solely for order value must not prevent adding the next item to a verified basket. */
 const evaluateOrder = (
   order: typeof dryRunVerdict.Type,
-  shippingIncluded: boolean,
+  method: ShippingMethod | undefined,
+  paymentMethod: QuotePaymentMethod | undefined,
   model: ReturnType<typeof createCatalog>,
   cart: CartState,
   t: Dictionary,
@@ -696,7 +712,7 @@ const evaluateOrder = (
     belowMinimum,
     lineIssues,
     priceChanged,
-    totals: quoteTotals(order, shippingIncluded, belowMinimum),
+    totals: quoteTotals(order, method, paymentMethod, belowMinimum),
   };
 };
 
@@ -732,7 +748,7 @@ export const quoteCart = async <DeliveryId>(
       const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
       const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
       // The repriced lines: the owner checks the price each line is charged at its quantity.
-      const { order, shippingIncluded } = await ownerDryRun(
+      const order = await ownerDryRun(
         { lines, version: 3 },
         snapshot,
         method,
@@ -742,7 +758,8 @@ export const quoteCart = async <DeliveryId>(
       );
       const verdict = evaluateOrder(
         order,
-        shippingIncluded,
+        method,
+        paymentMethod,
         model,
         { lines, version: 3 },
         t,

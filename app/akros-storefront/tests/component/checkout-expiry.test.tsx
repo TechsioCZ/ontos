@@ -3,6 +3,7 @@ import "../support/browser";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import "next/dist/client/app-bootstrap";
 import { Schema } from "effect";
+import { defaultAkrosParcelSettings } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
@@ -13,6 +14,7 @@ import { withRetryClock } from "../support/clock";
 import { renderStorefront } from "../support/storefront";
 
 import { CartProvider } from "@/features/cart/cart-provider";
+import type { CartState } from "@/features/cart/cart-state";
 import { AddressStep } from "@/features/checkout/address-step";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
@@ -63,6 +65,7 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 /** What `/api/ontos/cart` answers: the owner confirms the cart at `quotedShipping`, or reports a new goods price. */
 let quoteMode: "confirmed" | "priceChanged" = "confirmed";
 let quotedShipping = 12_900;
+let quotedShippingFrom: number | null = null;
 /** While set, `/api/ontos/cart` answers only once it resolves. */
 let quoteHold: Promise<null> | null = null;
 /** The next answers of `/api/ontos/orders`; afterwards an order is placed. */
@@ -78,6 +81,7 @@ beforeEach(async () => {
   shipping = replies();
   quoteMode = "confirmed";
   quotedShipping = 12_900;
+  quotedShippingFrom = null;
   quoteHold = null;
   orderReplies = [];
   placementReply = () => Response.json({ state: "not-placed" });
@@ -100,6 +104,7 @@ beforeEach(async () => {
           slug: "p",
           stockCount: 100,
           unit: "ks",
+          vatRate: 21,
         },
       ],
       version: 3,
@@ -130,8 +135,7 @@ beforeEach(async () => {
       return await shipping.serve();
     }
     if (pathname === "/api/ontos/cart") {
-      const { cart }: { cart: { lines: { priceMinor: number }[]; version: 3 } } =
-        await request.json();
+      const { cart }: { cart: CartState } = await request.json();
       await quoteHold;
       if (quoteMode === "priceChanged") {
         const repriced = {
@@ -145,17 +149,20 @@ beforeEach(async () => {
           priceChanged: true,
         });
       }
-      const totalMinor = 121 + quotedShipping;
+      const [goods] = cart.lines;
+      const totalMinor = goods.priceMinor + quotedShipping;
+      const totalVatMinor = goods.priceMinor - (goods.priceExcludingVatMinor ?? 100);
       return Response.json({
         canCheckout: true,
         cart,
         issues: [],
         priceChanged: false,
         totals: {
-          netMinor: totalMinor - 21,
+          netMinor: totalMinor - totalVatMinor,
+          shippingFromMinor: quotedShippingFrom ?? undefined,
           shippingMinor: quotedShipping,
           totalMinor,
-          totalVatMinor: 21,
+          totalVatMinor,
         },
       });
     }
@@ -406,6 +413,164 @@ const orderPosts = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders");
 const shippingChange = () => document.querySelector("[data-sf-checkout-terms-change]");
 const submitDisabled = () => submitButton().disabled;
+const pendingKey = "akros-ontos-pending:default";
+const confirmButton = () =>
+  document.querySelector<HTMLButtonElement>(
+    "[data-sf-checkout-body] section[aria-label]:has(> h1) > button",
+  );
+const estimateText = () => document.querySelector("[data-sf-toptrans-estimate]")?.textContent;
+
+describe("TOPTRANS freight terms", () => {
+  const estimate = { fromMinor: 24_000, id: "TOPTRANS", priceMinor: 0, title: "Toptrans" };
+  const freightPage = (offer: typeof ppl & { fromMinor?: number } = estimate) =>
+    Response.json({
+      parcelTariffs: defaultAkrosParcelSettings,
+      paymentMethods: [
+        { ...paymentMethods[0], priceMinor: 4000, shippingMethodIds: ["PPL", "TOPTRANS"] },
+        { id: "ONLINE_GATEWAY", priceMinor: 0, shippingMethodIds: ["PPL"], title: "Comgate" },
+      ],
+      shippingMethods: [ppl, offer],
+    });
+  const startReview = async () => {
+    const cart: CartState = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
+    localStorage.setItem(
+      "akros-demo-cart-v3",
+      JSON.stringify({
+        ...cart,
+        lines: [
+          { ...cart.lines[0], priceExcludingVatMinor: 300_000, priceMinor: 363_000, vatRate: 21 },
+        ],
+      }),
+    );
+    sessionStorage.setItem(
+      "sf-checkout-v2",
+      JSON.stringify({ draft: { ...savedDraft(), deliveryId: estimate.id }, version: 1 }),
+    );
+    quotedShipping = 0;
+    quotedShippingFrom = estimate.fromMinor;
+    shipping.call(0).reply.resolve(freightPage());
+    await openCheckout("summary", true);
+    await waitFor(() => expect(submitDisabled()).toBe(false));
+  };
+
+  it("drops Comgate, shows provisional freight with COD included and clears it on return to PPL", async () => {
+    shipping.call(0).reply.resolve(freightPage());
+    await openCheckout("delivery");
+    const user = userEvent.setup();
+    const gateway = await screen.findByRole("radio", { name: /Platba kartou/u });
+    await user.click(gateway);
+    expect(savedDraft().paymentMethodId).toBe("ONLINE_GATEWAY");
+    const freight = screen.getByRole("radio", { name: /Toptrans/u });
+    const price = freight
+      .closest("[data-sf-checkout-method]")
+      ?.querySelector<HTMLElement>("[data-sf-checkout-method-price]");
+    expect(price?.textContent).toBe("od 240 Kč");
+    expect(price?.dataset.free).toBeUndefined();
+    quotedShipping = 0;
+    quotedShippingFrom = estimate.fromMinor;
+    await user.click(freight);
+    expect(savedDraft().paymentMethodId).toBe("");
+    expect(screen.queryByRole("radio", { name: /Platba kartou/u })).toBeNull();
+    expect(continueButton()?.disabled).toBe(true);
+    const cod = screen.getByRole("radio", { name: /Dobírka/u });
+    expect(
+      cod.closest("[data-sf-checkout-method]")?.querySelector("[data-sf-checkout-method-price]"),
+    ).toBeNull();
+    await user.click(cod);
+    await waitFor(() => expect(continueButton()?.disabled).toBe(false));
+    expect(estimateText()).toContain("od 240 Kč");
+    const summary = document.querySelector("[data-sf-checkout-summary]");
+    expect(summary?.textContent).toContain("potvrdíme dodatečně");
+    expect(summary?.textContent).not.toContain("Celkem s DPH");
+    quotedShipping = 13_000;
+    quotedShippingFrom = null;
+    await user.click(screen.getByRole("radio", { name: /PPL/u }));
+    expect(estimateText()).toBeUndefined();
+    await waitFor(() => expect(continueButton()?.disabled).toBe(false));
+    expect(screen.getByRole("radio", { name: /Platba kartou/u })).toHaveProperty("checked", false);
+    expect(summary?.textContent).not.toContain("potvrdíme dodatečně");
+  });
+
+  it("submits only the goods subtotal and the freight estimate, replaying an uncertain request unchanged", async () => {
+    await startReview();
+    expect(estimateText()).toContain("od 240 Kč");
+    const review = document.querySelector("[data-sf-checkout-review]");
+    expect(review?.textContent).toContain("potvrdíme dodatečně");
+    expect(review?.textContent).not.toContain("Zdarma");
+    expect(review?.textContent).not.toContain("Celková cena s DPH");
+    orderReplies = [() => new Response(null, { status: 502 })];
+    shipping.call(1).reply.resolve(freightPage());
+    await act(async () => submitButton().click());
+    await network.idle();
+    await act(async () => confirmButton()?.click());
+    await network.idle();
+    const bodies = await Promise.all(orderPosts().map(async (post) => await post.text()));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(JSON.parse(bodies[0]).terms).toEqual({
+      paymentMinor: 0,
+      shippingFromMinor: 24_000,
+      shippingMinor: 0,
+      totalMinor: 363_000,
+    });
+  });
+
+  it("stops a stale unsent request when the last cart check changes only the estimate", async () => {
+    await startReview();
+    quotedShippingFrom = 25_000;
+    const revised = { ...estimate, fromMinor: quotedShippingFrom };
+    shipping.call(1).reply.resolve(freightPage());
+    shipping.call(2).reply.resolve(freightPage(revised));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(0);
+    expect(shippingChange()?.textContent).toContain("od 240 Kč → od 250 Kč");
+    const pending = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null");
+    expect(pending.sent).toBe(false);
+    await act(async () => button("[data-sf-checkout-terms-change] button").click());
+    shipping.call(3).reply.resolve(freightPage(revised));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(1);
+    const order = JSON.parse(await orderPosts()[0].text());
+    expect(order.clientRequestId).not.toBe(pending.clientRequestId);
+    expect(order.terms.shippingFromMinor).toBe(25_000);
+  });
+
+  it("requires reacceptance when only the estimate changes, then replaces it with one confirmed charge", async () => {
+    await startReview();
+    quotedShippingFrom = 25_000;
+    shipping.call(1).reply.resolve(freightPage({ ...estimate, fromMinor: quotedShippingFrom }));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(0);
+    expect(shippingChange()?.textContent).toContain("od 240 Kč → od 250 Kč");
+    expect(submitDisabled()).toBe(true);
+    await act(async () => button("[data-sf-checkout-terms-change] button").click());
+    const confirmed = { id: estimate.id, priceMinor: 36_000, title: estimate.title };
+    quotedShippingFrom = null;
+    quotedShipping = confirmed.priceMinor;
+    shipping.call(2).reply.resolve(freightPage(confirmed));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(0);
+    expect(shippingChange()?.textContent).toContain("od 250 Kč → 360");
+    expect(estimateText()).toBeUndefined();
+    await act(async () => button("[data-sf-checkout-terms-change] button").click());
+    expect(document.querySelector("[data-sf-checkout-review]")?.textContent).not.toContain(
+      "potvrdíme dodatečně",
+    );
+    shipping.call(3).reply.resolve(freightPage(confirmed));
+    await act(async () => submitButton().click());
+    await network.idle();
+    expect(orderPosts()).toHaveLength(1);
+    expect(JSON.parse(await orderPosts()[0].text()).terms).toEqual({
+      paymentMinor: 0,
+      shippingMinor: 36_000,
+      totalMinor: 399_000,
+    });
+  });
+});
 
 describe("recap terms", () => {
   const raised = { ...ppl, priceMinor: 14_900 };
@@ -559,11 +724,6 @@ describe("recap terms", () => {
   });
 });
 
-const pendingKey = "akros-ontos-pending:default";
-const confirmButton = () =>
-  document.querySelector<HTMLButtonElement>(
-    "[data-sf-checkout-body] section[aria-label]:has(> h1) > button",
-  );
 const placementQuestions = () =>
   network.requests.filter(
     (request) => new URL(request.url).pathname === "/api/ontos/orders/placement",

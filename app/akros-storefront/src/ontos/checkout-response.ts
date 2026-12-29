@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
+import { QuoteTotalsSchema, ShippingFromMinorSchema } from "./cart-quote";
 import { CheckoutPriceError } from "./checkout-price-error";
 import { CheckoutRejectionError } from "./checkout-rejection-error";
 import { CheckoutRequestRefusedError } from "./checkout-request-refused-error";
@@ -53,22 +54,51 @@ const decodeStockMessage = Schema.decodeUnknownOption(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
 );
 const minor = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-// Read the envelope before validating fields so the outcome keeps its original refusal precedence.
-const orderEnvelope = Schema.Struct({
-  orderId: Schema.optionalKey(Schema.Unknown),
-  orderNumber: Schema.optionalKey(Schema.Unknown),
-  outcome: Schema.optionalKey(Schema.Unknown),
-  paymentRedirectUrl: Schema.optionalKey(
-    Schema.String.check(
-      Schema.makeFilter(
-        (href) => isPaymentPagePath(href) || "Not a payment page of this storefront",
-      ),
+const freightFields = {
+  shippingFromMinor: Schema.optionalKey(ShippingFromMinorSchema),
+  shippingPriceMinor: Schema.optionalKey(minor),
+};
+const isUnchargedPayment = Schema.is(
+  Schema.Struct({
+    method: Schema.Literals(["BANK_TRANSFER_ADVANCE", "CASH_ON_DELIVERY"]),
+    priceMinor: Schema.optionalKey(Schema.Literal(0)),
+  }),
+);
+/** A provisional order cannot include a freight charge, a payment fee or an online payment. */
+export const isOrderFreight = Schema.is(
+  Schema.Struct({
+    ...freightFields,
+    payment: Schema.optionalKey(Schema.Unknown),
+    paymentMinor: Schema.optionalKey(Schema.Unknown),
+    paymentRedirectUrl: Schema.optionalKey(Schema.Unknown),
+  }).check(
+    Schema.makeFilter(
+      (order) =>
+        order.shippingFromMinor === undefined ||
+        (order.shippingPriceMinor === 0 &&
+          (order.paymentMinor === undefined || order.paymentMinor === 0) &&
+          (order.payment === undefined || isUnchargedPayment(order.payment)) &&
+          order.paymentRedirectUrl === undefined),
     ),
   ),
-  totalMinor: Schema.optionalKey(Schema.Unknown),
-  totalVatMinor: Schema.optionalKey(Schema.Unknown),
-});
+);
+// Read the envelope before validating fields so the outcome keeps its original refusal precedence.
+const orderEnvelope = Schema.declare(
+  Schema.is(
+    Schema.Struct({
+      outcome: Schema.optionalKey(Schema.Unknown),
+      paymentRedirectUrl: Schema.optionalKey(
+        Schema.String.check(
+          Schema.makeFilter(
+            (href) => isPaymentPagePath(href) || "Not a payment page of this storefront",
+          ),
+        ),
+      ),
+    }),
+  ),
+);
 const orderResponse = Schema.Struct({
+  ...freightFields,
   orderId: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
   orderNumber: Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0)),
   totalMinor: minor,
@@ -79,6 +109,7 @@ const checkoutQuote = Schema.Struct({
   canCheckout: Schema.Boolean,
   issues: Schema.mutable(Schema.Array(Schema.String)),
   priceChanged: Schema.Boolean,
+  totals: Schema.optional(Schema.NullOr(QuoteTotalsSchema)),
 }).check(
   Schema.makeFilter(
     (value) => !value.canCheckout || (!value.priceChanged && value.issues.length === 0),
@@ -175,16 +206,12 @@ export const readOrderResponse = async (
     throw new Error(errors.saveUnconfirmed);
   }
   const decoded = decodeOrderResponse(body);
-  if (Option.isNone(decoded)) {
+  if (Option.isNone(decoded) || !isOrderFreight(body)) {
     throw new Error(errors.saveUnconfirmed);
   }
-  const { value } = decoded;
   return {
-    orderId: value.orderId,
-    orderNumber: value.orderNumber,
+    ...decoded.value,
     paymentRedirectUrl: body.paymentRedirectUrl,
-    totalMinor: value.totalMinor,
-    totalVatMinor: value.totalVatMinor,
   };
 };
 

@@ -31,6 +31,7 @@ const parcelTerms = Schema.Struct({
   grossPriceMinor: amount,
   maxLengthCm: limit,
   maxWeightGrams: Schema.optionalKey(limit),
+  weightLimitScope: Schema.optionalKey(Schema.Literals(['shipment', 'parcel'])),
 });
 export const AkrosParcelSettingsSchema = Schema.Struct({ DPD: parcelTerms, PPL: parcelTerms });
 export type AkrosParcelSettings = typeof AkrosParcelSettingsSchema.Type;
@@ -149,6 +150,14 @@ const toptransQuote = (
     : { codMinor: 0, fromMinor: TOPTRANS_FROM_MINOR, grossPriceMinor: null, requiresReview: true };
 };
 
+/** Reuse the same threshold for a change of payment on an already priced parcel. */
+export const akrosParcelCodMinor = (tariff: AkrosTariff, goodsMinor: number) => {
+  if ((tariff.method !== 'PPL' && tariff.method !== 'DPD') || !money(tariff.codMinor) || !money(goodsMinor)) {
+    return null;
+  }
+  return money(tariff.freeFromMinor) && goodsMinor >= tariff.freeFromMinor ? 0 : tariff.codMinor;
+};
+
 /** Null means unavailable. A null COD fee forbids COD; zero means included. */
 export const quoteAkrosShipping = (tariff: AkrosTariff, shipment: AkrosShipment) => {
   if (!money(shipment.discountedGoodsGrossMinor)) {
@@ -169,9 +178,8 @@ export const quoteAkrosShipping = (tariff: AkrosTariff, shipment: AkrosShipment)
   if (!money(tariff.grossPriceMinor)) {
     return null;
   }
-  const fee = tariff.method !== 'PPL_SMART' && money(tariff.codMinor) ? tariff.codMinor : null;
   return {
-    codMinor: free && fee !== null ? 0 : fee,
+    codMinor: akrosParcelCodMinor(tariff, shipment.discountedGoodsGrossMinor),
     grossPriceMinor: free ? 0 : tariff.grossPriceMinor,
     requiresReview: requiresReview || tariff.maxLengthCm === undefined || tariff.maxWeightGrams === undefined,
   };

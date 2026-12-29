@@ -183,6 +183,8 @@
           "address": "Adresa",
           "recipient": "Příjemce",
           "sameAsBilling": "Shodná s fakturační adresou",
+          "checkPayment": "Prověřit úhradu",
+          "reviewPayment": "Comgate potvrdila další platbu {{amount}} ({{reference}}, {{at}}). Ověřte předání zásilky a případnou druhou úhradu s účetní. Platba objednávky se nezměnila, peníze nebyly vráceny.",
           "refundReview": "Úhrada po stornu",
           "refundPayment": "Předat účetní k vrácení: Comgate potvrdila po stornu platbu {{amount}} ({{reference}}, {{at}}). Neexpedovat.",
           "paymentReference": "Reference platby: {{reference}}",

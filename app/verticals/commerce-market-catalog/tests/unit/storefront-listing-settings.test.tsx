@@ -10,6 +10,10 @@ import {
 } from '@app/merchandise/apis/manage-catalog-action';
 import type { ManageCatalogPayloadSchema } from '@app/merchandise/apis/manage-catalog-action';
 import { ApplyCommandResultSchema } from '@app/merchandise/contracts/apply-command';
+import { AkrosParcelSettingsSchema, quoteAkrosShipping } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosShipment } from '@app/merchandise-storefront-contracts/akros-shipping';
+import { StorefrontCatalogSettingsSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { StorefrontCatalogSettings } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   browserNetwork,
   networkIdle,
@@ -19,7 +23,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpApiMiddleware } from '@modern-js/bff-effect/effect-edge';
 import { Toaster, toaster } from '@techsio/ui-kit/molecules/toast';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { StorefrontListingSetting } from '../../src/routes/[lang]/prodej/eshopy/page.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
@@ -70,12 +74,20 @@ const save = () =>
   Option.getOrThrow(
     Option.fromUndefinedOr(buttons(copy('eshops.listing.save'))[0] ?? buttons(copy('eshops.listing.saving'))[0]),
   );
-const mount = (canManageCatalog = true, appId = 'akros-storefront') =>
+const mount = (
+  canManageCatalog = true,
+  appId = 'akros-storefront',
+  storefrontCatalogSettings: StorefrontCatalogSettings = {},
+) =>
   Effect.gen(function* mountStorefrontSetting() {
     yield* pinTestDocument;
     yield* mountInRoute(
       <>
-        <StorefrontListingSetting appId={appId} refresh={Effect.void} settings={{ canManageCatalog, revision: 17 }} />
+        <StorefrontListingSetting
+          appId={appId}
+          refresh={Effect.void}
+          settings={{ canManageCatalog, revision: 17, storefrontCatalogSettings }}
+        />
         <Toaster />
       </>,
     );
@@ -90,6 +102,22 @@ const editTariff = (name: string, value: string) =>
 const toggle = () => acted(() => input().click());
 const clickSave = () => acted(() => save().click());
 const saved = () => text().includes(copy('eshops.listing.saved'));
+const scope = (carrier: 'PPL' | 'DPD', value: 'shipment' | 'parcel') =>
+  document.querySelector<HTMLInputElement>(`input[name="${carrier}-weightLimitScope"][value="${value}"]`);
+const saveTariffs = Effect.gen(function* saveTariffs() {
+  const count = commands.length;
+  yield* clickSave();
+  yield* networkIdle;
+  yield* waitUntil(() => commands.length > count && saved());
+  const command = commands.at(-1)?.command;
+  return Schema.decodeUnknownSync(AkrosParcelSettingsSchema)(
+    Predicate.isTagged(command, 'ConfigureStorefrontCatalog') ? command.parcelTariffs : undefined,
+  );
+});
+const shipment = (unitWeightGrams: number) => ({
+  discountedGoodsGrossMinor: 1000,
+  lines: [{ lengthCm: 100, quantity: 1, unitWeightGrams }],
+});
 
 beforeEach(() => {
   commands.length = 0;
@@ -112,6 +140,7 @@ it.live('lists only main products by default on AKROS and SroubShop and on no ot
       yield* mount(true, appId);
       expect(input().checked).toBe(checked);
       expect(tariff('PPL-maxLengthCm') !== null).toBe(appId === 'akros-storefront');
+      expect(scope('PPL', 'shipment')?.checked ?? false).toBe(appId === 'akros-storefront');
       expect(tariff('comgate-PPL') !== null).toBe(appId === 'akros-storefront');
       expect(text().includes(copy('eshops.warehouses.label'))).toBe(appId !== 'n1-storefront');
       unmountAll();
@@ -260,6 +289,70 @@ it.live('saves exact AKROS tariffs without changing listing or warehouse prefere
       },
     ]);
     expect(save().disabled).toBe(true);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('applies the inclusive weight limit from each saved tariff, including a change from 20 to 21 kg', () =>
+  Effect.gen(function* weightBoundary() {
+    yield* mount();
+    yield* editTariff('PPL-maxWeightGrams', '20');
+    const first = yield* saveTariffs;
+    const ppl = { ...first.PPL, method: 'PPL' as const };
+    expect(quoteAkrosShipping(ppl, shipment(19_900))?.requiresReview).toBe(false);
+    expect(quoteAkrosShipping(ppl, shipment(20_000))?.requiresReview).toBe(false);
+    expect(quoteAkrosShipping(ppl, shipment(20_100))).toBeNull();
+    yield* editTariff('PPL-maxWeightGrams', '21');
+    const second = yield* saveTariffs;
+    expect(quoteAkrosShipping({ ...second.PPL, method: 'PPL' }, shipment(20_100))?.requiresReview).toBe(false);
+    expect(second.DPD).toEqual(first.DPD);
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('saves separate shipment and parcel limits and requires complete packing evidence for a parcel quote', () =>
+  Effect.gen(function* weightScope() {
+    yield* mount();
+    yield* editTariff('PPL-maxWeightGrams', '20');
+    yield* editTariff('DPD-maxWeightGrams', '20');
+    yield* acted(() => scope('DPD', 'parcel')?.click());
+    expect(scope('PPL', 'shipment')?.checked).toBe(true);
+    const tariffs = yield* saveTariffs;
+    expect(tariffs.DPD.weightLimitScope).toBe('parcel');
+    expect(tariffs.PPL.weightLimitScope).toBeUndefined();
+    const quote = (method: 'PPL' | 'DPD', lines: AkrosShipment['lines']) =>
+      quoteAkrosShipping({ ...tariffs[method], method }, { discountedGoodsGrossMinor: 1000, lines });
+    const item = { lengthCm: 100, quantity: 1, unitWeightGrams: 12_000 };
+    const first = { ...item, parcelId: 'packed-a' };
+    const second = { ...item, parcelId: 'packed-b' };
+    expect(quote('PPL', [first, second])).toBeNull();
+    expect(quote('DPD', [first, second])?.requiresReview).toBe(false);
+    expect(quote('DPD', [first, first])).toBeNull();
+    expect(quote('DPD', [item, item])?.requiresReview).toBe(true);
+    expect(quote('DPD', [first, item])?.requiresReview).toBe(true);
+    expect(quote('DPD', [first, { lengthCm: 100, parcelId: second.parcelId, quantity: 1 }])?.requiresReview).toBe(true);
+    expect(quote('PPL', [{ ...first, lengthCm: 121 }])).toBeNull();
+    expect(quote('DPD', [{ ...first, lengthCm: 121 }])?.requiresReview).toBe(false);
+
+    unmountAll();
+    const catalog = Schema.decodeUnknownSync(StorefrontCatalogSettingsSchema)({
+      'akros-storefront': { mainSourceProductsOnly: true, parcelTariffs: tariffs },
+    });
+    yield* mount(true, 'akros-storefront', catalog);
+    expect(scope('DPD', 'parcel')?.checked).toBe(true);
+    expect(save().disabled).toBe(true);
+    yield* acted(() => scope('DPD', 'shipment')?.click());
+    expect(save().disabled).toBe(false);
+    yield* acted(() => scope('PPL', 'parcel')?.click());
+    yield* editTariff('PPL-maxWeightGrams', '');
+    const changed = yield* saveTariffs;
+    expect(changed.DPD.weightLimitScope).toBe('shipment');
+    expect(changed.PPL.weightLimitScope).toBe('parcel');
+    expect(changed.PPL.maxWeightGrams).toBeUndefined();
+    const split = { discountedGoodsGrossMinor: 1000, lines: [first, second] };
+    expect(quoteAkrosShipping({ ...changed.DPD, method: 'DPD' }, split)).toBeNull();
+    expect(quoteAkrosShipping({ ...changed.PPL, method: 'PPL' }, split)?.requiresReview).toBe(true);
+    expect(
+      Schema.is(AkrosParcelSettingsSchema)({ ...changed, PPL: { ...changed.PPL, weightLimitScope: 'line' } }),
+    ).toBe(false);
   }).pipe(Effect.provide(network)),
 );
 

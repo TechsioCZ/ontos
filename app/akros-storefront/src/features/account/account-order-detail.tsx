@@ -10,6 +10,7 @@ import { AccountHeading, AccountPanel } from "./account-content";
 import { OrderErpFollowUp } from "./order-erp-follow-up";
 import { ReorderAction } from "./reorder-action";
 import { methodName } from "@/features/checkout/method-name";
+import { receiptFreight, toptransPrice } from "@/features/checkout/receipt-freight";
 import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -72,6 +73,55 @@ const OrderNote = ({ label, note = "" }: { label: string; note?: string }) =>
       <p className="whitespace-pre-line">{note}</p>
     </div>
   );
+
+const AccountOrderSummary = ({ order }: { order: CustomerOrder }) => {
+  const cs = useDictionary();
+  const text = cs.account.orderDetail;
+  const money = orderMoney(order);
+  const freight = receiptFreight(useBrand().id, order);
+  const pending = freight?.pending === true;
+  const savedAmounts = freight ? "Celková cena zahrnuje potvrzené dopravné." : text.savedAmounts;
+  return (
+    <AccountPanel title={text.summary}>
+      <dl className="grid gap-(--dimension-16)">
+        <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+          <dt>{text.status}</dt>
+          <dd className="font-bold">{cs.account.orderStatus[order.status]}</dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+          <dt>{text.lineCount}</dt>
+          <dd className="tabular-nums">{order.lines.length}</dd>
+        </div>
+        <AccountPaymentRow
+          methodNames={cs.checkout.methods}
+          money={money}
+          order={order}
+          paymentLabel={text.payment}
+          statusLabels={cs.account.paymentStatus}
+        />
+        {order.shipping && (
+          <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+            <dt>{accountShippingName(order.shipping, cs.checkout.methods)}</dt>
+            <dd className="tabular-nums">
+              {freight ? toptransPrice(freight, cs) : formatPrice(order.shipping.priceMinor, money)}
+            </dd>
+          </div>
+        )}
+        <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+          <dt>{pending ? "DPH za zboží" : text.vat}</dt>
+          <dd className="tabular-nums">{formatPrice(order.totalVatMinor, money)}</dd>
+        </div>
+        <div className="flex flex-wrap justify-between gap-(--dimension-16)">
+          <dt>{pending ? cs.checkout.summary.goodsWithVat : text.totalWithVat}</dt>
+          <dd className="font-bold tabular-nums">{formatPrice(order.totalMinor, money)}</dd>
+        </div>
+      </dl>
+      <p className="mt-(--dimension-16) text-(length:--dimension-16) text-(--sf-account-muted)">
+        {pending ? cs.checkout.delivery.estimateNote : savedAmounts}
+      </p>
+    </AccountPanel>
+  );
+};
 
 export const AccountOrderDetail = ({
   cutReorders,
@@ -175,42 +225,7 @@ export const AccountOrderDetail = ({
           )}
           <OrderNote label={text.note} note={order.note} />
         </AccountPanel>
-        <AccountPanel title={text.summary}>
-          <dl className="grid gap-(--dimension-16)">
-            <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-              <dt>{text.status}</dt>
-              <dd className="font-bold">{status}</dd>
-            </div>
-            <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-              <dt>{text.lineCount}</dt>
-              <dd className="tabular-nums">{order.lines.length}</dd>
-            </div>
-            <AccountPaymentRow
-              methodNames={cs.checkout.methods}
-              money={money}
-              order={order}
-              paymentLabel={text.payment}
-              statusLabels={cs.account.paymentStatus}
-            />
-            {order.shipping && (
-              <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-                <dt>{accountShippingName(order.shipping, cs.checkout.methods)}</dt>
-                <dd className="tabular-nums">{formatPrice(order.shipping.priceMinor, money)}</dd>
-              </div>
-            )}
-            <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-              <dt>{text.vat}</dt>
-              <dd className="tabular-nums">{formatPrice(order.totalVatMinor, money)}</dd>
-            </div>
-            <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-              <dt>{text.totalWithVat}</dt>
-              <dd className="font-bold tabular-nums">{formatPrice(order.totalMinor, money)}</dd>
-            </div>
-          </dl>
-          <p className="mt-(--dimension-16) text-(length:--dimension-16) text-(--sf-account-muted)">
-            {text.savedAmounts}
-          </p>
-        </AccountPanel>
+        <AccountOrderSummary order={order} />
       </div>
       <OrderErpFollowUp copy={orderDocumentCopy(cs)} locale={locale} money={money} order={order} />
       {repeatable && hasCutReorders && (

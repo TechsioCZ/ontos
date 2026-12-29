@@ -601,6 +601,8 @@ export const en: Dictionary = {
       carrierNote:
         "Carrier booking, pick-up points and delivery dates are not available in OntOS. The chosen shipping method is saved with the order; it does not arrange dispatch automatically.",
       empty: "OntOS offers no shipping for this market right now. Your cart is kept.",
+      estimateNote:
+        "We’ll confirm the final shipping price after you order. Cash on delivery is included.",
       free: "Free",
       loading: "Loading shipping methods from OntOS…",
       methodLabel: "Shipping method",
@@ -745,6 +747,13 @@ export const en: Dictionary = {
       accountText:
         "We have passed the order to the shop for processing. You will find its status and payment details in your account.",
       backToShop: "Back to the shop",
+      changeFee: "Payment fee",
+      changePayment: "Change payment method",
+      changeTotal: "Total including VAT",
+      changeUnavailable: "We could not verify the payment method. Check the current order status.",
+      checkingPayment: "Checking payment…",
+      confirmPaymentChange: "Confirm payment change",
+      continuePayment: "Continue payment",
       createAccount: "Create a customer account",
       guestText:
         "We have passed the order to the shop for processing. You can track its status and payment progress in this tab.",
@@ -753,6 +762,7 @@ export const en: Dictionary = {
       pay: "Pay",
       payFailed: "The payment gateway could not be opened. Please try again.",
       paying: "Opening the payment gateway…",
+      paymentChanged: "Payment method changed.",
       paymentDueText:
         "The order is saved, but the card payment has not gone through yet. You can pay it again.",
       paymentDueTitle: "The payment was not completed",
@@ -761,6 +771,8 @@ export const en: Dictionary = {
       unavailableText:
         "You can only view a guest order confirmation in the tab where you placed the order.",
       unavailableTitle: "The order confirmation is not available here",
+      waitingForPayment:
+        "We are still waiting for confirmation. You can return to the same payment attempt.",
     },
     postcode: "Postcode",
     pricesNotVerified:
@@ -823,6 +835,7 @@ export const en: Dictionary = {
     summary: {
       delivery: "Shipping and payment",
       goods: "Goods total",
+      goodsWithVat: "Goods including VAT, excluding shipping",
       net: "Total excl. VAT",
       title: "Summary",
       toBeChosen: "To be chosen",

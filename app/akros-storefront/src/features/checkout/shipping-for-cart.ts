@@ -16,10 +16,19 @@ export const shippingForCart = (
   cart: CartState,
   deliveryId: string,
 ): ShippingOptions | null => {
-  if (options === null || options.parcelTariffs === undefined) {
-    return options;
+  if (options === null) {
+    return null;
   }
   const { parcelTariffs } = options;
+  const toptrans =
+    deliveryId === "TOPTRANS" &&
+    options.methods.some(
+      (offer) =>
+        offer.id === deliveryId && (offer.fromMinor !== undefined || parcelTariffs !== undefined),
+    );
+  if (parcelTariffs === undefined && !toptrans) {
+    return options;
+  }
   const subtotal = getCartSubtotal(cart);
   const lines = cart.lines.map(({ cut, lengthMm, parcelWeightGrams, quantity }) => {
     const length = cut?.cutLengthMm ?? lengthMm;
@@ -29,10 +38,11 @@ export const shippingForCart = (
       unitWeightGrams: parcelWeightGrams,
     };
   });
-  let codMinor: number | null | undefined;
+  // AKROS freight includes COD even before its exact price is known.
+  let codMinor: number | null | undefined = toptrans ? 0 : undefined;
   const methods = options.methods.flatMap((offer) => {
     const method = offer.id;
-    if (method !== "PPL" && method !== "DPD") {
+    if (parcelTariffs === undefined || (method !== "PPL" && method !== "DPD")) {
       return [offer];
     }
     const quote =

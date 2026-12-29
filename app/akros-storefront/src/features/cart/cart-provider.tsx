@@ -47,6 +47,15 @@ const storageKey = "akros-demo-cart-v3";
 const marketStorageKey = (key: string, scope: string | undefined) =>
   scope === undefined || scope === "" ? key : `${key}:${scope}`;
 
+type CartEdit =
+  | CartAction
+  | {
+      activeCartId: string;
+      cart: CartState;
+      expectedCart: CartState;
+      type: "verified-import";
+    };
+
 interface CartContextValue {
   accountBacked: boolean;
   activeCartId: string;
@@ -61,7 +70,7 @@ interface CartContextValue {
   carts: CartCollection["carts"];
   clearCart: (id: string) => void;
   dismissRemove: (id: number) => void;
-  dispatch: Dispatch<CartAction>;
+  dispatch: Dispatch<CartEdit>;
   feedback: CartFeedback | null;
   itemCount: number;
   purchaseError: string;
@@ -106,7 +115,7 @@ interface CartProviderState extends CartCollection {
 }
 
 type CartProviderAction =
-  | CartAction
+  | CartEdit
   | { cart: CartState; item: CartSelection; quantity: number; type: "verified-add" }
   | { collection: CartCollection; type: "hydrate" }
   | { collection: CartCollection; type: "reset-customer" }
@@ -265,7 +274,10 @@ const resetCustomerCarts = (
 
 const reduceCartAction = (
   state: CartProviderState,
-  action: Exclude<CartProviderAction, { type: "reset-customer" | "transfer" | "rename-cart" }>,
+  action: Exclude<
+    CartProviderAction,
+    { type: "reset-customer" | "transfer" | "rename-cart" | "verified-import" }
+  >,
 ): CartProviderState => {
   if (action.type === "verified-add") {
     return applyVerifiedAddition(state, action);
@@ -352,6 +364,17 @@ const providerReducer = (
   state: CartProviderState,
   action: CartProviderAction,
 ): CartProviderState => {
+  if (action.type === "verified-import") {
+    if (
+      !state.ready ||
+      state.activeCartId !== action.activeCartId ||
+      state.cart !== action.expectedCart ||
+      !action.cart.lines.length
+    ) {
+      return state;
+    }
+    return { ...state, cart: action.cart, feedback: null, removedItem: null };
+  }
   if (action.type === "rename-cart") {
     return {
       ...state,
@@ -539,7 +562,7 @@ const useCartContextValue = (
     }
   };
   const clearCart = (id: string) => providerDispatch({ id, type: clearCartAction });
-  const dispatch: Dispatch<CartAction> = providerDispatch;
+  const dispatch: Dispatch<CartEdit> = providerDispatch;
   const undoRemove = (id: number) => providerDispatch({ id, type: "undo-remove" });
   const dismissRemove = (id: number) => providerDispatch({ id, type: "dismiss-remove" });
   const [syncFailed, setSyncFailed] = useState(false);

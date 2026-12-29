@@ -13,6 +13,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, rstest } from "@
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { quantityBreakOf, quoteCart } from "@/ontos/quote";
+import { isCartQuote } from "@/ontos/cart-quote";
+import { readCheckoutQuote } from "@/ontos/checkout-response";
 import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { testMarket } from "../support/market-fixture";
@@ -109,7 +111,12 @@ interface QuoteCatalogFixture {
 interface QuoteOwnerFixture {
   storefrontOrder: Pick<
     typeof StorefrontOrderResultSchema.Encoded,
-    "outcome" | "totalMinor" | "totalVatMinor"
+    | "outcome"
+    | "paymentMinor"
+    | "shippingFromMinor"
+    | "shippingPriceMinor"
+    | "totalMinor"
+    | "totalVatMinor"
   > & {
     issues: OwnerIssue[];
     lines?: Pick<
@@ -692,13 +699,17 @@ describe("server cart quote", () => {
   });
 });
 
-const requestQuote = (cartState: CartState, locale?: string) => {
+const requestQuote = (
+  cartState: CartState,
+  locale?: string,
+  selection?: { deliveryId: string; paymentMethodId: string },
+) => {
   const headers = new Headers({ "content-type": "application/json" });
   if (locale !== undefined) {
     headers.set("x-akros-market-locale", locale);
   }
   return fetch(`${network.origin}/api/ontos/cart`, {
-    body: JSON.stringify({ cart: cartState }),
+    body: JSON.stringify({ cart: cartState, ...selection }),
     headers,
     method: "POST",
   });
@@ -715,6 +726,80 @@ const importedCart = (size: number): CartState => ({
 });
 
 describe("cart quote route across markets", () => {
+  it("DOP-14 keeps the owner's TOPTRANS estimate separate from the goods total above free shipping", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    try {
+      catalog.products = [product({ stockOnHand: 5000 })];
+      ownerAnswer.storefrontOrder = {
+        issues: [],
+        outcome: "VALID",
+        paymentMinor: 0,
+        shippingFromMinor: 24_000,
+        shippingPriceMinor: 0,
+        totalMinor: 544_500,
+        totalVatMinor: 94_500,
+      };
+      const response = await requestQuote(cart(5000, 109), "cs", {
+        deliveryId: "TOPTRANS",
+        paymentMethodId: "CASH_ON_DELIVERY",
+      });
+      expect(response.status).toBe(200);
+      const quote = await readCheckoutQuote(response);
+      expect(isCartQuote(quote)).toBe(true);
+      expect(quote).toMatchObject({
+        canCheckout: true,
+        totals: {
+          netMinor: 450_000,
+          paymentMinor: 0,
+          shippingFromMinor: 24_000,
+          shippingMinor: 0,
+          totalMinor: 544_500,
+          totalVatMinor: 94_500,
+        },
+      });
+      expect(await actionRequests()[0].json()).toMatchObject({
+        command: { dryRun: true, paymentMethod: "CASH_ON_DELIVERY", shippingMethod: "TOPTRANS" },
+      });
+    } finally {
+      rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    }
+  });
+
+  it.each([
+    { shippingPriceMinor: 0 },
+    { shippingFromMinor: 0, shippingPriceMinor: 0 },
+    { shippingFromMinor: 24_000, shippingPriceMinor: 36_000 },
+    { paymentMinor: 4000, shippingFromMinor: 24_000, shippingPriceMinor: 0 },
+  ])("never quotes free or double-charged AKROS TOPTRANS for %j", async (freight) => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    try {
+      ownerAnswer.storefrontOrder = { ...ownerAnswer.storefrontOrder, ...freight };
+      const response = await requestQuote(cart(500, 109), "cs", {
+        deliveryId: "TOPTRANS",
+        paymentMethodId: "CASH_ON_DELIVERY",
+      });
+      expect(response.status).toBe(503);
+    } finally {
+      rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+    }
+  });
+
+  it("retains the other storefront's fixed TOPTRANS price without an estimate", async () => {
+    ownerAnswer.storefrontOrder = {
+      issues: [],
+      outcome: "VALID",
+      shippingPriceMinor: 59_000,
+      totalMinor: 113_450,
+      totalVatMinor: 19_690,
+    };
+    const quote = await quoteInRequest(cart(500, 109), "TOPTRANS");
+    expect(quote).toMatchObject({
+      canCheckout: true,
+      totals: { shippingMinor: 59_000, totalMinor: 113_450 },
+    });
+    expect(quote.totals).not.toHaveProperty("shippingFromMinor");
+  });
+
   it("CSV-06 keeps all 95 distinct imports through the quote, owner order and saved cart", async () => {
     const imported = importedCart(95);
     expectedIds = {

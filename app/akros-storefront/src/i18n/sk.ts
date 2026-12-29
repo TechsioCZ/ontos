@@ -598,6 +598,7 @@ export const sk: Dictionary = {
       carrierNote:
         "Rezervácia dopravcu, výdajné miesta a termín doručenia nie sú v OntOS dostupné. Voľba dopravy sa uloží do objednávky; automatickú expedíciu nezabezpečuje.",
       empty: "OntOS pre tento trh teraz neponúka žiadnu dopravu. Košík zostáva zachovaný.",
+      estimateNote: "Presnú cenu dopravy vám potvrdíme dodatočne. Dobierka je v cene dopravy.",
       free: "Zadarmo",
       loading: "Načítavam spôsoby dopravy z OntOS…",
       methodLabel: "Spôsob dopravy",
@@ -744,6 +745,14 @@ export const sk: Dictionary = {
       accountText:
         "Objednávku sme odovzdali obchodu na vybavenie. Jej stav a údaje o platbe nájdete vo svojom účte.",
       backToShop: "Späť do obchodu",
+      changeFee: "Poplatok za platbu",
+      changePayment: "Zmeniť spôsob platby",
+      changeTotal: "Celkom s DPH",
+      changeUnavailable:
+        "Spôsob platby sa nepodarilo overiť. Skontrolujte aktuálny stav objednávky.",
+      checkingPayment: "Overujem platbu…",
+      confirmPaymentChange: "Potvrdiť zmenu platby",
+      continuePayment: "Pokračovať v platbe",
       createAccount: "Vytvorte si zákaznícky účet",
       guestText:
         "Objednávku sme odovzdali obchodu na vybavenie. Jej stav a priebeh platby môžete sledovať na tejto karte.",
@@ -752,6 +761,7 @@ export const sk: Dictionary = {
       pay: "Zaplatiť",
       payFailed: "Platobnú bránu sa nepodarilo otvoriť. Skúste to prosím znova.",
       paying: "Otváram platobnú bránu…",
+      paymentChanged: "Platba bola zmenená.",
       paymentDueText:
         "Objednávka je uložená, ale platba kartou zatiaľ neprebehla. Zaplatiť ju môžete znova.",
       paymentDueTitle: "Platba nebola dokončená",
@@ -760,6 +770,8 @@ export const sk: Dictionary = {
       unavailableText:
         "Potvrdenie objednávky bez registrácie sa zobrazí iba na karte, z ktorej bola objednávka odoslaná.",
       unavailableTitle: "Potvrdenie objednávky tu nie je k dispozícii",
+      waitingForPayment:
+        "Na potvrdenie platby stále čakáme. Môžete sa vrátiť na bránu k rovnakému pokusu.",
     },
     postcode: "PSČ",
     pricesNotVerified:
@@ -824,6 +836,7 @@ export const sk: Dictionary = {
     summary: {
       delivery: deliveryTitle,
       goods: "Cena spolu",
+      goodsWithVat: "Tovar s DPH bez dopravy",
       net: "Spolu bez DPH",
       title: "Súhrn",
       toBeChosen: "Bude vybrané",

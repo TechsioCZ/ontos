@@ -7,13 +7,15 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { FormInput } from "@/components/form-controls";
 import { DataTable } from "@techsio/ui-kit/organisms/data-table";
 import type { ColumnDef } from "@techsio/ui-kit/organisms/data-table";
+import { useBrand } from "@/brand/brand-context";
+import { receiptFreight } from "@/features/checkout/receipt-freight";
 import { AccountHeading } from "./account-content";
 import { ReorderAction } from "./reorder-action";
 import { CheckoutSelect } from "@/features/checkout/checkout-select";
 import type { Dictionary } from "@/i18n";
-import { formatPrice } from "@/lib/format";
+import { OrderAmount } from "./account-order-amount";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import { orderHref, orderMoney, orderStatuses } from "@/ontos/order-model";
+import { orderHref, orderStatuses } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 const PAGE_SIZE = 50;
@@ -42,9 +44,7 @@ const OrderItemsCell = ({ row: { original: order } }: OrderCellProps) => (
 );
 
 const OrderTotalCell = ({ row: { original: order } }: OrderCellProps) => (
-  <strong className="whitespace-nowrap tabular-nums">
-    {formatPrice(order.totalMinor, orderMoney(order))}
-  </strong>
+  <OrderAmount order={order} />
 );
 
 const OrderStatusCell = ({ row: { original: order } }: OrderCellProps) =>
@@ -113,7 +113,11 @@ export const AccountOrders = ({
   const formatDate = (order: CustomerOrder) =>
     new Date(order.createdAt).toLocaleDateString(locale, { timeZone: "Europe/Prague" });
   const months = orderMonths(orders, locale);
-  const columns = orderColumns(text);
+  const brand = useBrand();
+  const hasPendingFreight = orders.some(
+    (order) => receiptFreight(brand.id, order)?.pending === true,
+  );
+  const columns = orderColumns(hasPendingFreight ? { ...text, total: cs.product.price } : text);
   const visible = orders.filter(
     (order) =>
       order.number.toLowerCase().includes(query.trim().toLowerCase()) &&
@@ -227,10 +231,7 @@ export const AccountOrders = ({
                     <dd className="tabular-nums">{order.lines.length}</dd>
                   </div>
                   <div className="flex flex-wrap justify-between gap-(--dimension-8)">
-                    <dt>{text.total}</dt>
-                    <dd className="font-bold tabular-nums">
-                      {formatPrice(order.totalMinor, orderMoney(order))}
-                    </dd>
+                    <OrderAmount label={text.total} order={order} />
                   </div>
                   <div className="flex flex-wrap justify-between gap-(--dimension-8)">
                     <dt>{text.state}</dt>

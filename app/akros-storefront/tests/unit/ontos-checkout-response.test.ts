@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 import { describe, expect, it } from "@rstest/core";
+import { isCartQuote } from "@/ontos/cart-quote";
 import {
   CheckoutStockError,
   CheckoutRejectionError,
@@ -157,6 +158,73 @@ describe("connected checkout response boundary", () => {
       totalVatMinor: 2100,
     });
   });
+  it.each(["PLACED", "REPLAYED"])(
+    "DOP-15 preserves provisional freight on %s and a single final charge",
+    async (outcome) => {
+      const provisional = { ...valid, outcome, shippingFromMinor: 24_000, shippingPriceMinor: 0 };
+      expect(await readOrderResponse(Response.json(provisional))).toMatchObject({
+        shippingFromMinor: 24_000,
+        shippingPriceMinor: 0,
+        totalMinor: 12_100,
+      });
+      const confirmed = await readOrderResponse(
+        Response.json({
+          ...valid,
+          outcome,
+          shippingPriceMinor: 36_000,
+          totalMinor: 48_100,
+          totalVatMinor: 8348,
+        }),
+      );
+      expect(confirmed).toMatchObject({ shippingPriceMinor: 36_000, totalMinor: 48_100 });
+      expect(confirmed).not.toHaveProperty("shippingFromMinor");
+    },
+  );
+  it.each([
+    { shippingFromMinor: 0, shippingPriceMinor: 0 },
+    { shippingFromMinor: 24_000 },
+    { shippingFromMinor: 24_000, shippingPriceMinor: 36_000 },
+    { payment: { method: "ONLINE_GATEWAY" }, shippingFromMinor: 24_000, shippingPriceMinor: 0 },
+    {
+      payment: { method: "CASH_ON_DELIVERY", priceMinor: 4000 },
+      shippingFromMinor: 24_000,
+      shippingPriceMinor: 0,
+    },
+    {
+      paymentRedirectUrl: "/cs/platba/mock?token=test",
+      shippingFromMinor: 24_000,
+      shippingPriceMinor: 0,
+    },
+  ])("rejects contradictory freight at placement %j", async (freight) => {
+    await expectUnconfirmed(Response.json({ ...valid, ...freight }));
+  });
+  it.each([
+    { shippingFromMinor: "24000" },
+    { shippingFromMinor: 1.5 },
+    { shippingFromMinor: -1 },
+    { shippingFromMinor: 24_000, shippingMinor: 36_000 },
+    { paymentMinor: 4000, shippingFromMinor: 24_000 },
+  ])(
+    "rejects inconsistent provisional totals on both cart and pre-send reads %j",
+    async (freight) => {
+      const quote = {
+        canCheckout: true,
+        cart: { lines: [], version: 3 },
+        issues: [],
+        priceChanged: false,
+        totals: {
+          netMinor: 10_000,
+          paymentMinor: 0,
+          shippingMinor: 0,
+          totalMinor: 12_100,
+          totalVatMinor: 2100,
+          ...freight,
+        },
+      };
+      expect(isCartQuote(quote)).toBe(false);
+      await expectUnconfirmed(Response.json(quote), readCheckoutQuote);
+    },
+  );
   it.each([
     {},
     null,

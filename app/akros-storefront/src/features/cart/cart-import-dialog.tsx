@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import type { BadgeSeverity } from "@techsio/ui-kit/atoms/badge";
 import { Button } from "@techsio/ui-kit/atoms/button";
@@ -8,7 +8,7 @@ import { Dialog } from "@techsio/ui-kit/molecules/dialog";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
-import { useBackorders, useDictionary, useMoney } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import {
   CART_FILE_MAX_ROWS,
   XLSX_MAX_ROWS,
@@ -20,8 +20,10 @@ import type { CartFileParse } from "./cart-file";
 import type { CartXlsxRefusal } from "./cart-xlsx";
 import { useCart } from "./cart-provider";
 import { addCartItems } from "./cart-state";
-import { resolveCartFile } from "./cart-import-resolution";
-import type { CartImportPreview } from "./cart-import-resolution";
+import type { CartState } from "./cart-state";
+import { akrosImport } from "./cart-import-copy";
+import { prepareAkrosCartImport, quoteCartImport, resolveCartFile } from "./cart-import-resolution";
+import type { CartImportMode, CartImportPreview } from "./cart-import-resolution";
 
 const severityOf = {
   adjusted: "warning",
@@ -70,56 +72,197 @@ const readUpload = async (selected: File): Promise<Upload> => {
     : { kind: "refused", reason: result.reason };
 };
 
-/**
- * „Import ze souboru“: reads a CSV or XLSX order list (code + quantity) in the browser, lets the storefront resolve it
- * against the current catalogue and shows a preview (unknown codes, corrected quantities, out of stock) before the
- * valid rows are added to the active cart. Existing lines are merged, never replaced; the cart quote re-checks everything.
- */
-export const CartImportDialog = () => {
+const PreviewTable = ({ state }: { state: Extract<ImportState, { kind: "preview" }> }) => {
   const cs = useDictionary();
-  const backorders = useBackorders();
   const copy = cs.cart.file;
   const { locale } = useMoney();
-  const { cart, dispatch, ready } = useCart();
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState<ImportState>({ kind: "idle" });
-  const inputId = useId();
   const quantity = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 6 });
+  return (
+    <>
+      {state.file.truncated && <p className="text-sm">{copy.truncated(CART_FILE_MAX_ROWS)}</p>}
+      <div className="max-h-[50vh] overflow-auto">
+        <table className="w-full text-left text-sm" data-sf-cart-import-preview>
+          <thead>
+            <tr>
+              <th scope="col">{copy.columns.row}</th>
+              <th scope="col">{copy.columns.code}</th>
+              <th scope="col">{copy.columns.item}</th>
+              <th scope="col">{copy.columns.requested}</th>
+              <th scope="col">{copy.columns.quantity}</th>
+              <th scope="col">{copy.columns.status}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.resolution.rows.map((row) => (
+              <tr data-status={row.status} key={row.rows.join(",")}>
+                <td>{row.rows.join(", ")}</td>
+                <td>{row.code}</td>
+                <td>{row.name ?? "—"}</td>
+                <td>{quantity(row.requested)}</td>
+                <td>{row.quantity > 0 ? `${quantity(row.quantity)} ${row.unit ?? ""}` : "—"}</td>
+                <td>
+                  <div className="grid gap-(--dimension-4) justify-items-start">
+                    <Badge severity={severityOf[row.status]} size="sm">
+                      {statusLabel(cs, row.status)}
+                    </Badge>
+                    {row.reason !== undefined && row.limit !== undefined && (
+                      <span className="text-xs text-(--color-fg-secondary)">
+                        {copy.adjustment[row.reason](quantity(row.limit), row.unit ?? "")}
+                      </span>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {state.file.invalid.map((row) => (
+              <tr data-status="invalid" key={`invalid-${row.row}`}>
+                <td>{row.row}</td>
+                <td>{row.code || "—"}</td>
+                <td>—</td>
+                <td>—</td>
+                <td>—</td>
+                <td>
+                  <Badge severity={severityOf.invalid} size="sm">
+                    {statusLabel(cs, "invalid")}
+                  </Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+};
 
-  const read = async (selected: File) => {
-    setState({ kind: "checking" });
-    const upload = await readUpload(selected);
-    if (upload.kind === "refused") {
-      const refusals = {
-        "too-large": copy.xlsx.tooLarge,
-        "too-many-rows": copy.xlsx.tooManyRows(XLSX_MAX_ROWS),
-        unreadable: copy.xlsx.unreadable,
-      } as const satisfies Record<CartXlsxRefusal, string>;
-      setState({ kind: "failed", message: refusals[upload.reason] });
-      return;
-    }
-    const { file } = upload;
-    if (!file.rows.length) {
-      setState({ kind: "failed", message: copy.emptyFile });
-      return;
-    }
+/** Retire the entire read/quote as soon as its source or cart snapshot changes. */
+const useImportRequest = (cart: CartState, ready: boolean) => {
+  const [request, setRequest] = useState<{
+    cart: CartState;
+    controller: AbortController;
+    state: ImportState;
+  } | null>(null);
+  const current = ready && request?.cart === cart ? request : null;
+  const controller = current?.controller;
+  useLayoutEffect(() => () => controller?.abort(), [controller]);
+  const begin = () => {
+    const next = new AbortController();
+    const update = (state: ImportState) => {
+      if (!next.signal.aborted) {
+        setRequest({ cart, controller: next, state });
+      }
+    };
+    update({ kind: "checking" });
+    return { signal: next.signal, update };
+  };
+  const state: ImportState = current?.state ?? { kind: "idle" };
+  return { begin, invalidate: () => setRequest(null), state };
+};
+
+const reviewImport = (
+  state: ImportState,
+  cart: CartState,
+  mode: CartImportMode | null,
+  confirmed: boolean,
+) => {
+  const preview = state.kind === "preview" ? state : null;
+  const valid = preview?.resolution.items ?? [];
+  const proposed =
+    mode && preview ? prepareAkrosCartImport(cart, preview.file, preview.resolution, mode) : null;
+  const canApply =
+    mode === null ? valid.length > 0 : proposed !== null && (mode === "merge" || confirmed);
+  return { canApply, proposed, valid };
+};
+
+const ImportDialog = ({ akros }: { akros: boolean }) => {
+  const cs = useDictionary();
+  const copy = cs.cart.file;
+  const { activeCartId, cart, carts, dispatch, ready } = useCart();
+  const name = carts.find((entry) => entry.id === activeCartId)?.name ?? "";
+  const [open, setOpen] = useState(false);
+  const { begin, invalidate, state } = useImportRequest(cart, ready);
+  const [mode, setMode] = useState<CartImportMode>("merge");
+  const [confirmed, setConfirmed] = useState(false);
+  const [paste, setPaste] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const inputId = useId();
+
+  const read = async (source: { file: File } | { paste: string }) => {
+    setConfirmed(false);
+    const { signal, update } = begin();
     try {
-      setState({ file, kind: "preview", resolution: await resolveCartFile(file) });
+      const upload: Upload =
+        "paste" in source
+          ? { file: parseCsv(source.paste), kind: "parsed" }
+          : await readUpload(source.file);
+      if (signal.aborted) {
+        return;
+      }
+      if (upload.kind === "refused") {
+        const refusals = {
+          "too-large": copy.xlsx.tooLarge,
+          "too-many-rows": copy.xlsx.tooManyRows(XLSX_MAX_ROWS),
+          unreadable: copy.xlsx.unreadable,
+        } as const satisfies Record<CartXlsxRefusal, string>;
+        update({ kind: "failed", message: refusals[upload.reason] });
+        return;
+      }
+      const { file } = upload;
+      if (akros && file.truncated) {
+        update({ kind: "failed", message: akrosImport.tooLong(CART_FILE_MAX_ROWS) });
+        return;
+      }
+      if (!file.rows.length) {
+        update({ kind: "failed", message: copy.emptyFile });
+        return;
+      }
+      const resolution = await resolveCartFile(file, signal);
+      update({ file, kind: "preview", resolution });
     } catch {
-      setState({ kind: "failed", message: copy.failed });
+      update({ kind: "failed", message: copy.failed });
     }
   };
   const close = () => {
+    invalidate();
+    setConfirmed(false);
     setOpen(false);
-    setState({ kind: "idle" });
+    setPaste("");
+    setMode("merge");
+    if (input.current) {
+      input.current.value = "";
+    }
   };
-  const valid = state.kind === "preview" ? [...state.resolution.items] : [];
-  const add = () => {
-    const { addedLines } = addCartItems(cart, valid, backorders);
-    dispatch({ items: valid, type: "reorder" });
+  const replacing = mode === "replace";
+  const { canApply, proposed, valid } = reviewImport(state, cart, akros ? mode : null, confirmed);
+  const apply = async () => {
+    if (!canApply) {
+      return;
+    }
+    let addedLines = valid.length;
+    if (proposed) {
+      const { signal, update } = begin();
+      try {
+        const quoted = await quoteCartImport(proposed, signal);
+        if (signal.aborted) {
+          return;
+        }
+        if (!quoted) {
+          update({ kind: "failed", message: akrosImport.verifyFailed });
+          return;
+        }
+        dispatch({ activeCartId, cart: quoted, expectedCart: cart, type: "verified-import" });
+      } catch {
+        update({ kind: "failed", message: copy.failed });
+        return;
+      }
+    } else {
+      const items = [...valid];
+      ({ addedLines } = addCartItems(cart, items));
+      dispatch({ items, type: "reorder" });
+    }
     toaster.create({
       duration: 6000,
-      title: copy.added(addedLines),
+      title: replacing ? akrosImport.replaced(name) : copy.added(addedLines),
       type: addedLines > 0 ? "success" : "warning",
     });
     close();
@@ -135,7 +278,7 @@ export const CartImportDialog = () => {
         size="sm"
         type="button"
       >
-        {copy.importAction}
+        {akros ? akrosImport.action : copy.importAction}
       </Button>
       <Dialog
         actions={
@@ -143,13 +286,22 @@ export const CartImportDialog = () => {
             <Button appearance="outline" onClick={close} severity="secondary" type="button">
               {copy.cancel}
             </Button>
-            <Button disabled={valid.length === 0} onClick={add} severity="primary" type="button">
-              {copy.addValid(valid.length)}
+            <Button
+              disabled={!canApply}
+              onClick={() => {
+                void apply();
+              }}
+              severity={replacing ? "danger" : "primary"}
+              type="button"
+            >
+              {replacing ? akrosImport.replace : copy.addValid(valid.length)}
             </Button>
           </>
         }
         customTrigger
-        description={copy.importHint(CART_FILE_MAX_ROWS)}
+        description={
+          akros ? akrosImport.hint(CART_FILE_MAX_ROWS) : copy.importHint(CART_FILE_MAX_ROWS)
+        }
         onOpenChange={({ open: next }) => {
           if (!next) {
             close();
@@ -160,20 +312,77 @@ export const CartImportDialog = () => {
         title={copy.importTitle}
       >
         <div className="grid gap-(--dimension-12)" data-sf-cart-import>
+          {akros && (
+            <fieldset className="grid gap-(--dimension-4) text-sm text-left">
+              <legend className="font-bold">{akrosImport.mode(name)}</legend>
+              {(["merge", "replace"] as const).map((value) => (
+                <label className="flex items-center gap-(--dimension-8)" key={value}>
+                  <input
+                    checked={mode === value}
+                    disabled={state.kind === "checking"}
+                    name={`${inputId}-mode`}
+                    onChange={() => {
+                      setMode(value);
+                      setConfirmed(false);
+                    }}
+                    type="radio"
+                    value={value}
+                  />
+                  {akrosImport[value]}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <label className="grid gap-(--dimension-4) text-sm" htmlFor={inputId}>
             {copy.chooseFile}
             <input
               accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               id={inputId}
               onChange={(event) => {
+                setPaste("");
                 const selected = event.target.files?.[0];
                 if (selected) {
-                  void read(selected);
+                  void read({ file: selected });
+                } else {
+                  invalidate();
                 }
               }}
+              ref={input}
               type="file"
             />
           </label>
+          {akros && (
+            <div className="grid gap-(--dimension-4) text-left text-sm">
+              <label htmlFor={`${inputId}-paste`}>{akrosImport.paste}</label>
+              <textarea
+                className="rounded-sm border border-current p-2"
+                id={`${inputId}-paste`}
+                onChange={(event) => {
+                  invalidate();
+                  if (input.current) {
+                    input.current.value = "";
+                  }
+                  setPaste(event.target.value);
+                }}
+                placeholder={"A;100\nB;450"}
+                rows={3}
+                value={paste}
+              />
+              <Button
+                appearance="outline"
+                className="justify-self-start"
+                disabled={!paste.trim() || state.kind === "checking"}
+                onClick={() => {
+                  void read({ paste });
+                }}
+                severity="secondary"
+                size="sm"
+                type="button"
+              >
+                {akrosImport.check}
+              </Button>
+            </div>
+          )}
           {state.kind === "checking" && <output>{copy.checking}</output>}
           {state.kind === "failed" && (
             <p className="text-sm text-(--color-fg-danger)" role="alert">
@@ -182,66 +391,37 @@ export const CartImportDialog = () => {
           )}
           {state.kind === "preview" && (
             <>
-              {state.file.truncated && (
-                <p className="text-sm">{copy.truncated(CART_FILE_MAX_ROWS)}</p>
+              <PreviewTable state={state} />
+              {akros && !proposed && (
+                <p className="text-sm text-(--color-fg-danger)" role="alert">
+                  {replacing ? akrosImport.incomplete : akrosImport.verifyFailed}
+                </p>
               )}
-              <div className="max-h-[50vh] overflow-auto">
-                <table className="w-full text-left text-sm" data-sf-cart-import-preview>
-                  <thead>
-                    <tr>
-                      <th scope="col">{copy.columns.row}</th>
-                      <th scope="col">{copy.columns.code}</th>
-                      <th scope="col">{copy.columns.item}</th>
-                      <th scope="col">{copy.columns.requested}</th>
-                      <th scope="col">{copy.columns.quantity}</th>
-                      <th scope="col">{copy.columns.status}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {state.resolution.rows.map((row) => (
-                      <tr data-status={row.status} key={row.rows.join(",")}>
-                        <td>{row.rows.join(", ")}</td>
-                        <td>{row.code}</td>
-                        <td>{row.name ?? "—"}</td>
-                        <td>{quantity(row.requested)}</td>
-                        <td>
-                          {row.quantity > 0 ? `${quantity(row.quantity)} ${row.unit ?? ""}` : "—"}
-                        </td>
-                        <td>
-                          <div className="grid gap-(--dimension-4) justify-items-start">
-                            <Badge severity={severityOf[row.status]} size="sm">
-                              {statusLabel(cs, row.status)}
-                            </Badge>
-                            {row.reason !== undefined && row.limit !== undefined && (
-                              <span className="text-xs text-(--color-fg-secondary)">
-                                {copy.adjustment[row.reason](quantity(row.limit), row.unit ?? "")}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {state.file.invalid.map((row) => (
-                      <tr data-status="invalid" key={`invalid-${row.row}`}>
-                        <td>{row.row}</td>
-                        <td>{row.code || "—"}</td>
-                        <td>—</td>
-                        <td>—</td>
-                        <td>—</td>
-                        <td>
-                          <Badge severity={severityOf.invalid} size="sm">
-                            {statusLabel(cs, "invalid")}
-                          </Badge>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {replacing && proposed && (
+                <label className="flex items-center gap-(--dimension-8) text-left text-sm">
+                  <input
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                    type="checkbox"
+                  />
+                  {akrosImport.confirm(name)}
+                </label>
+              )}
             </>
           )}
         </div>
       </Dialog>
     </>
   );
+};
+
+export const CartImportDialog = () => {
+  const market = useMarket();
+  const { accountBacked, activeCartId } = useCart();
+  const akros = market?.brand === "akros";
+  // The B2B proxy admits the page and each request. Never offer these actions on a retail or guest cart.
+  if (akros && (market.business !== true || !accountBacked)) {
+    return null;
+  }
+  return <ImportDialog akros={akros} key={activeCartId} />;
 };

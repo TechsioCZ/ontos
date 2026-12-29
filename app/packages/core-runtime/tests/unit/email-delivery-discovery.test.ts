@@ -29,10 +29,11 @@ it.layer(NodeServices.layer)((suite) => {
       if (current === undefined) {
         expect.unreachable('No migration defines demo_email.pending_deliveries');
       }
-      const orders = current.sql.slice(
-        current.sql.indexOf('FROM demo_merchandise.orders'),
-        current.sql.indexOf('ORDER BY c.created_at, c.key LIMIT'),
-      );
+      const orderStart = current.sql.indexOf('FROM demo_merchandise.orders');
+      const orderPage = current.sql.indexOf('ORDER BY c.created_at, c.key LIMIT', orderStart);
+      expect(orderStart).toBeGreaterThanOrEqual(0);
+      expect(orderPage).toBeGreaterThan(orderStart);
+      const orders = current.sql.slice(orderStart, orderPage);
       expect(current.sql).toContain('p_akros boolean DEFAULT false');
       expect(current.sql).toContain("p_storefront_legal_entity_id <> '71000000-0000-4000-8000-000000000024'::uuid");
       expect(orders).toContain("WHEN payment->>'status' = 'PAID'");
@@ -42,6 +43,17 @@ it.layer(NodeServices.layer)((suite) => {
       expect(orders).toContain("payment->>'status' IN ('PENDING', 'UNPAID')");
       expect(orders).toContain("o.document->>'status' IN ('NEW', 'CONFIRMED')");
       expect(orders).toContain("THEN 'PAYMENT_PENDING'");
+      // Neither suppressed notice gets a ledger row; discovering it before LIMIT would starve later orders.
+      const waiting = orders.slice(
+        orders.indexOf("WHEN o.document->>'status' IN ('NEW', 'CONFIRMED')"),
+        orders.indexOf("THEN 'PAYMENT_PENDING'"),
+      );
+      expect(waiting).toContain(
+        `AND NOT (o.document @? '$.shipping ? (@.method == "TOPTRANS" && @.priceMinor == 0 && @.fromMinor > 0)')`,
+      );
+      expect(orders).toContain(
+        "AND (NOT v_akros OR e.event = 'ORDER_CREATED' OR o.document->>'status' <> 'CANCELLED')",
+      );
       expect(orders).toContain(
         "WHERE v_akros AND NOT (o.document ? 'demoCleanup') AND o.document->>'status' <> 'CANCELLED'",
       );

@@ -115,6 +115,14 @@ export const StorefrontOrderStatusSchema = Schema.Struct({
   ),
   status: OrderStatusSchema,
   statusLabel: Schema.String,
+  /** One freight amount: either an indicative minimum or the confirmed charge, never a sum. */
+  toptrans: Schema.optionalKey(
+    Schema.Struct({
+      amountMinor: MinorAmountSchema.check(Schema.isGreaterThan(0)),
+      currency: MarketCurrencySchema,
+      pending: Schema.Boolean,
+    }),
+  ),
   updatedAt: Schema.DateTimeUtcFromString,
 });
 export type StorefrontOrderStatus = typeof StorefrontOrderStatusSchema.Type;

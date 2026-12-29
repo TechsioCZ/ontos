@@ -142,6 +142,113 @@ test('receipt keeps the stored COD surcharge and the chosen pickup instead of qu
   expect(confirmation.text).not.toContain('40,00 Kč');
 });
 
+describe('AKROS freight estimates and advance transfers', () => {
+  const decode = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema));
+  const pending = decode({
+    ...stored,
+    history: [],
+    lines: [{ productName: 'M6', quantity: 1, sku: 'A', unitPriceMinor: 300_000, vatRate: 21 }],
+    market: { ...stored.market, currency: 'CZK', marketCode: 'AKROS-CZ' },
+    payment: { method: 'CASH_ON_DELIVERY', priceMinor: 0, status: 'UNPAID' },
+    shipping: { fromMinor: 24_000, method: 'TOPTRANS', priceMinor: 0, vatRate: 21 },
+    status: 'NEW',
+    totalMinor: 363_000,
+    totalVatMinor: 63_000,
+  });
+  const advance = { method: 'BANK_TRANSFER_ADVANCE', priceMinor: 0, status: 'UNPAID' } as const;
+
+  for (const [language, estimate, later, goods, review, request] of [
+    [
+      'cs',
+      'od 240 Kč',
+      'Přesnou cenu dopravy potvrdíme dodatečně.',
+      'Zboží vč. DPH',
+      'po ověření ceny a dostupnosti',
+      'Čekáme na platbu',
+    ],
+    [
+      'sk',
+      'od 240 CZK',
+      'Presnú cenu dopravy potvrdíme dodatočne.',
+      'Tovar s DPH',
+      'po overení ceny a dostupnosti',
+      'Čakáme na platbu',
+    ],
+    [
+      'en',
+      'from CZK 240',
+      'We will confirm the exact shipping cost later.',
+      'Goods incl. VAT',
+      'after checking the price and availability',
+      'awaiting payment',
+    ],
+  ] as const) {
+    const options = { ...planOptions, language };
+    test(`${language}: a stored minimum is neither free freight nor part of a payable total`, () => {
+      const email = akrosOrderEmail(pending, 'ORDER_CREATED', options);
+      for (const body of [email.text, email.html]) {
+        expect(body).toContain(estimate);
+        expect(body).toContain(later);
+        expect(body).toContain(goods);
+        expect(body).not.toMatch(/Celkem|Spolu|Total|zdarma|zadarmo|free|pay on receipt/iu);
+        expect(body).not.toMatch(/: (?:0,00 (?:Kč|CZK)|CZK 0\.00)/u);
+      }
+    });
+
+    test(`${language}: advance transfer waits for merchant verification, not the customer's payment`, () => {
+      for (const event of ['ORDER_CREATED', 'PAYMENT_PENDING'] as const) {
+        const email = akrosOrderEmail({ ...pending, payment: advance }, event, options);
+        expect(email.subject).not.toContain(request);
+        for (const body of [email.text, email.html]) {
+          expect(body).toContain(estimate);
+          expect(body).toContain(review);
+          expect(body).not.toContain(request);
+          expect(body).not.toMatch(
+            /IBAN|variabiln[íý] symbol|payment reference|received payment|přijali jsme platbu|prijali sme platbu/iu,
+          );
+        }
+      }
+    });
+  }
+
+  test('confirmed freight replaces the estimate once, with the original goods and the stored VAT recap', () => {
+    const options = { ...planOptions, language: 'cs' as const };
+    const created = akrosOrderEmail(pending, 'ORDER_CREATED', options);
+    for (const body of [created.text, created.html]) {
+      expect(body).toContain('Zboží bez DPH: 3 000,00 Kč');
+      expect(body).toContain('DPH: 630,00 Kč');
+      expect(body).toContain('3 630,00 Kč');
+      expect(body).not.toContain('3 870,00 Kč');
+    }
+    const confirmed = decode({
+      ...pending,
+      shipping: { method: 'TOPTRANS', priceMinor: 36_000, vatRate: 21 },
+      status: 'CONFIRMED',
+      totalMinor: 399_000,
+      totalVatMinor: 69_248,
+    });
+    const email = akrosOrderEmail(confirmed, 'CONFIRMED', options);
+    for (const body of [email.text, email.html]) {
+      expect(body).not.toMatch(/240|dodatečně/u);
+      expect(body.match(/360,00 Kč/gu)).toHaveLength(1);
+      expect(body).toContain('3 630,00 Kč');
+      expect(body).toContain('DPH: 692,48 Kč');
+      expect(body).toContain('Celkem vč. DPH:');
+      expect(body).toContain('3 990,00 Kč');
+    }
+  });
+
+  test('a negotiated minimum keeps its minor units and does not change ordinary free shipping', () => {
+    const options = { ...planOptions, language: 'cs' as const };
+    const quote = decode({ ...pending, shipping: { ...pending.shipping, fromMinor: 25_050 } });
+    expect(akrosOrderEmail(quote, 'ORDER_CREATED', options).text).toContain('od 250,50 Kč');
+    const free = decode({ ...pending, shipping: { method: 'PPL', priceMinor: 0, vatRate: 21 } });
+    const email = akrosOrderEmail(free, 'ORDER_CREATED', options);
+    expect(email.text).toContain('PPL – doručení na adresu: 0,00 Kč');
+    expect(email.text).toContain('Celkem vč. DPH: 3 630,00 Kč');
+  });
+});
+
 test('AKROS separates acceptance, waiting and actual settlement and leaves fulfilment to ERP', () => {
   const options = { ...planOptions, language: 'en' as const, paymentsSince: stored.createdAt };
   const order = { ...stored, history: [], status: 'CONFIRMED' };
@@ -177,7 +284,19 @@ test('AKROS separates acceptance, waiting and actual settlement and leaves fulfi
       'CONFIRMED',
     ]);
   }
-  expect(plan({ method: 'BANK_TRANSFER_ADVANCE', status: 'UNPAID' })[2]?.event).toBe('PAYMENT_PENDING');
+  const transfer = plan({ method: 'BANK_TRANSFER_ADVANCE', status: 'UNPAID' });
+  expect(transfer[2]?.event).toBe('PAYMENT_PENDING');
+  expect(transfer[2]?.eventLabel).not.toContain('Čekáme na platbu');
+  for (const mail of transfer) {
+    expect(mail.subject).not.toContain('awaiting payment');
+    for (const body of [mail.text, mail.html]) {
+      expect(body).toContain('The merchant will send payment instructions after checking the price and availability');
+      expect(body).not.toMatch(/awaiting payment|received payment|payment reference|IBAN/iu);
+    }
+  }
+  const settledTransfer = plan({ method: 'BANK_TRANSFER_ADVANCE', status: 'PAID' });
+  expect(settledTransfer[2]?.text).toContain('received payment');
+  expect(settledTransfer[2]?.text).not.toContain('will send payment instructions');
   const paid = plan({ ...card, status: 'PAID' });
   expect(paid.map((mail) => mail.event)).toEqual(['ORDER_CREATED', 'CONFIRMED', 'PAYMENT_CONFIRMED']);
   expect(paid[2]?.dedupeKey).toBe(`akros-order:${order.id}:PAYMENT_CONFIRMED`);

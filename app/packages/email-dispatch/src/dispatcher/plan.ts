@@ -11,6 +11,7 @@ import {
   AGENDA_MANDATORY_EMAIL_CATEGORIES,
   AGENDA_OPTIONAL_EMAIL_CATEGORIES,
   AKROS_LEGAL_ENTITY_ID,
+  pendingToptransFromMinor,
 } from './contract.ts';
 import type { OrderEmailLanguage } from './order-email-copy.ts';
 import type { AkrosOrderEmailEvent } from './templates.ts';
@@ -94,7 +95,8 @@ const paymentNotice = (
   if (
     (order.status === 'NEW' || order.status === 'CONFIRMED') &&
     (payment.method === 'BANK_TRANSFER_ADVANCE' || payment.method === 'ONLINE_GATEWAY') &&
-    (payment.status === 'PENDING' || payment.status === 'UNPAID')
+    (payment.status === 'PENDING' || payment.status === 'UNPAID') &&
+    pendingToptransFromMinor(order) === undefined
   ) {
     return { at, event: 'PAYMENT_PENDING' };
   }
@@ -106,7 +108,9 @@ const akrosCustomerEvents = (
   order: AkrosOrderInput,
   paymentsSince: string | null | undefined,
 ): readonly OrderEmailEvent[] => {
-  const events = orderEmailEvents(order).filter(({ event }) => event === 'ORDER_CREATED' || event === 'CONFIRMED');
+  const events = orderEmailEvents(order).filter(
+    ({ event }) => event === 'ORDER_CREATED' || (event === 'CONFIRMED' && order.status !== 'CANCELLED'),
+  );
   const { payment } = order;
   if (
     paymentsSince === null ||

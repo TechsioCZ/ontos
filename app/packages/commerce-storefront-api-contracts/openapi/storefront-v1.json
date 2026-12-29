@@ -39065,6 +39065,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -39102,6 +39109,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -39173,6 +39187,11 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "id": {
                                 "type": "string",
                                 "enum": [
@@ -39884,6 +39903,11 @@
                           "shipping": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -40177,6 +40201,29 @@
                             },
                             "statusLabel": {
                               "type": "string"
+                            },
+                            "toptrans": {
+                              "type": "object",
+                              "properties": {
+                                "amountMinor": {
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "exclusiveMinimum": 0
+                                },
+                                "currency": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "pending": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "amountMinor",
+                                "currency",
+                                "pending"
+                              ],
+                              "additionalProperties": false
                             },
                             "updatedAt": {
                               "type": "string"
@@ -42751,6 +42798,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -42788,6 +42842,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -42859,6 +42920,11 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "id": {
                                 "type": "string",
                                 "enum": [
@@ -43562,6 +43628,11 @@
                           "shipping": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -43855,6 +43926,29 @@
                             },
                             "statusLabel": {
                               "type": "string"
+                            },
+                            "toptrans": {
+                              "type": "object",
+                              "properties": {
+                                "amountMinor": {
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "exclusiveMinimum": 0
+                                },
+                                "currency": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "pending": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "amountMinor",
+                                "currency",
+                                "pending"
+                              ],
+                              "additionalProperties": false
                             },
                             "updatedAt": {
                               "type": "string"
@@ -47212,7 +47306,7 @@
                                         ],
                                         "additionalProperties": false
                                       },
-                                      "maxItems": 50
+                                      "maxItems": 200
                                     },
                                     "version": {
                                       "type": "number",
@@ -47521,7 +47615,7 @@
                                       ],
                                       "additionalProperties": false
                                     },
-                                    "maxItems": 50
+                                    "maxItems": 200
                                   },
                                   "version": {
                                     "type": "number",
@@ -48365,7 +48459,7 @@
                                           ],
                                           "additionalProperties": false
                                         },
-                                        "maxItems": 50
+                                        "maxItems": 200
                                       },
                                       "version": {
                                         "type": "number",
@@ -48674,7 +48768,7 @@
                                         ],
                                         "additionalProperties": false
                                       },
-                                      "maxItems": 50
+                                      "maxItems": 200
                                     },
                                     "version": {
                                       "type": "number",
@@ -49074,6 +49168,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -49111,6 +49212,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -49182,6 +49290,11 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "id": {
                                 "type": "string",
                                 "enum": [
@@ -49893,6 +50006,11 @@
                           "shipping": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -50186,6 +50304,29 @@
                             },
                             "statusLabel": {
                               "type": "string"
+                            },
+                            "toptrans": {
+                              "type": "object",
+                              "properties": {
+                                "amountMinor": {
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "exclusiveMinimum": 0
+                                },
+                                "currency": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "pending": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "amountMinor",
+                                "currency",
+                                "pending"
+                              ],
+                              "additionalProperties": false
                             },
                             "updatedAt": {
                               "type": "string"
@@ -52540,6 +52681,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -52577,6 +52725,13 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 1000000000
+                                },
+                                "weightLimitScope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipment",
+                                    "parcel"
+                                  ]
                                 }
                               },
                               "required": [
@@ -52648,6 +52803,11 @@
                           "items": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "id": {
                                 "type": "string",
                                 "enum": [
@@ -53351,6 +53511,11 @@
                           "shipping": {
                             "type": "object",
                             "properties": {
+                              "fromMinor": {
+                                "type": "integer",
+                                "maximum": 9007199254740991,
+                                "exclusiveMinimum": 0
+                              },
                               "label": {
                                 "type": "string"
                               },
@@ -53644,6 +53809,29 @@
                             },
                             "statusLabel": {
                               "type": "string"
+                            },
+                            "toptrans": {
+                              "type": "object",
+                              "properties": {
+                                "amountMinor": {
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "exclusiveMinimum": 0
+                                },
+                                "currency": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "pending": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "amountMinor",
+                                "currency",
+                                "pending"
+                              ],
+                              "additionalProperties": false
                             },
                             "updatedAt": {
                               "type": "string"
@@ -56185,6 +56373,38 @@
                       ],
                       "additionalProperties": false
                     },
+                    "paymentAlternatives": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "expectedPaymentPriceMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "expectedTotalMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "paymentMethod": {
+                            "type": "string",
+                            "enum": [
+                              "BANK_TRANSFER_ADVANCE",
+                              "CASH_ON_DELIVERY",
+                              "CASH_AT_STORE"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "expectedPaymentPriceMinor",
+                          "expectedTotalMinor",
+                          "paymentMethod"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "paymentMinor": {
                       "type": "integer",
                       "minimum": 0,
@@ -56199,6 +56419,11 @@
                         "FAILED",
                         "CANCELLED"
                       ]
+                    },
+                    "shippingFromMinor": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
                     },
                     "shippingPriceMinor": {
                       "type": "integer",
@@ -56399,7 +56624,7 @@
             }
           }
         },
-        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
+        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; a verified late AKROS card receipt after cancellation or handoff goes to accounting without changing the sale. For an open AKROS order after a registered failed or cancelled Comgate attempt, `ChangeStorefrontPayment` quotes eligible alternatives (`VALID`) or rechecks and applies the shopper’s confirmed method, fee and total (`PAYMENT_RECORDED`). Only the original guest proof or the proven customer account in the same market is accepted. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -56533,6 +56758,11 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "expectedShippingFromMinor": {
+                            "type": "integer",
+                            "maximum": 9007199254740991,
+                            "exclusiveMinimum": 0
                           },
                           "expectedShippingPriceMinor": {
                             "type": "integer",
@@ -56689,7 +56919,7 @@
                               "additionalProperties": false
                             },
                             "minItems": 1,
-                            "maxItems": 50
+                            "maxItems": 200
                           },
                           "locale": {
                             "type": "string",
@@ -56810,6 +57040,71 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 300
+                          },
+                          "orderId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "_tag",
+                          "orderId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "ChangeStorefrontPayment"
+                            ]
+                          },
+                          "clientRequestId": {
+                            "type": "string",
+                            "minLength": 4,
+                            "maxLength": 120
+                          },
+                          "confirmation": {
+                            "type": "object",
+                            "properties": {
+                              "expectedPaymentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "expectedTotalMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "paymentMethod": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "expectedPaymentPriceMinor",
+                              "expectedTotalMinor",
+                              "paymentMethod"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "customerAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "marketId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
                           },
                           "orderId": {
                             "type": "string",
@@ -57388,6 +57683,38 @@
                       ],
                       "additionalProperties": false
                     },
+                    "paymentAlternatives": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "expectedPaymentPriceMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "expectedTotalMinor": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "paymentMethod": {
+                            "type": "string",
+                            "enum": [
+                              "BANK_TRANSFER_ADVANCE",
+                              "CASH_ON_DELIVERY",
+                              "CASH_AT_STORE"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "expectedPaymentPriceMinor",
+                          "expectedTotalMinor",
+                          "paymentMethod"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "paymentMinor": {
                       "type": "integer",
                       "minimum": 0,
@@ -57402,6 +57729,11 @@
                         "FAILED",
                         "CANCELLED"
                       ]
+                    },
+                    "shippingFromMinor": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
                     },
                     "shippingPriceMinor": {
                       "type": "integer",
@@ -57602,7 +57934,7 @@
             }
           }
         },
-        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; an outcome for an order staff cancelled meanwhile is refused (`ORDER_NOT_PAYABLE`) and records nothing. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
+        "description": "Places a storefront order with Merchandise once under the Idempotency-Key and answers its result: placed, replayed, rejected with the issues the customer must see (changed prices, stock, market) or valid on a dry run. The same route records a confirmed hosted payment outcome for an online gateway order (`PAYMENT_RECORDED`); no card data crosses this boundary; a verified late AKROS card receipt after cancellation or handoff goes to accounting without changing the sale. For an open AKROS order after a registered failed or cancelled Comgate attempt, `ChangeStorefrontPayment` quotes eligible alternatives (`VALID`) or rechecks and applies the shopper’s confirmed method, fee and total (`PAYMENT_RECORDED`). Only the original guest proof or the proven customer account in the same market is accepted. It opens an online payment of a placed order again (`StartStorefrontPayment`, outcome `PAYMENT_STARTED`, nothing written) only for its own shopper: the guest naming the order’s secret `clientRequestId`, or the customer whose `customerAccountId` the portal session proves; another shopper’s order is `NOT_FOUND`, a cancelled one `ORDER_NOT_PAYABLE` and a paid one `ORDER_ALREADY_PAID`. It also settles a submission whose answer the storefront lost (`AbandonStorefrontSubmission`): Merchandise answers the order placed for that `clientRequestId` (`REPLAYED`, a customer’s order only for that customer’s session) or records the id as abandoned (`ABANDONED`), after which a late placement of that id is refused, so no lost answer ever becomes a second order. Merchandise re-validates every price the customer saw. A guest order names no customer; an order naming `customerAccountId` or `partyId` needs the shopper’s portal session in `Ontos-Customer-Session` (`CUSTOMER_SESSION_REQUIRED` without one) and must name exactly the account (and its Party) the Commerce Portal realm admits for it, otherwise `CUSTOMER_SESSION_INVALID` and nothing is placed. An order Merchandise parks for approval is `ACTION_APPROVAL_REQUIRED`: nothing is placed yet.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -57736,6 +58068,11 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "expectedShippingFromMinor": {
+                            "type": "integer",
+                            "maximum": 9007199254740991,
+                            "exclusiveMinimum": 0
                           },
                           "expectedShippingPriceMinor": {
                             "type": "integer",
@@ -57892,7 +58229,7 @@
                               "additionalProperties": false
                             },
                             "minItems": 1,
-                            "maxItems": 50
+                            "maxItems": 200
                           },
                           "locale": {
                             "type": "string",
@@ -58013,6 +58350,71 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 300
+                          },
+                          "orderId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          }
+                        },
+                        "required": [
+                          "_tag",
+                          "orderId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": [
+                              "ChangeStorefrontPayment"
+                            ]
+                          },
+                          "clientRequestId": {
+                            "type": "string",
+                            "minLength": 4,
+                            "maxLength": 120
+                          },
+                          "confirmation": {
+                            "type": "object",
+                            "properties": {
+                              "expectedPaymentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "expectedTotalMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "paymentMethod": {
+                                "type": "string",
+                                "enum": [
+                                  "BANK_TRANSFER_ADVANCE",
+                                  "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "expectedPaymentPriceMinor",
+                              "expectedTotalMinor",
+                              "paymentMethod"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "customerAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300
+                          },
+                          "marketId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
                           },
                           "orderId": {
                             "type": "string",

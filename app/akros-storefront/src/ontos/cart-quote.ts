@@ -14,13 +14,22 @@ export interface QuoteLineIssue {
   productId: string;
   variantId?: string;
 }
-interface QuoteTotals {
-  netMinor: number;
-  paymentMinor?: number;
-  shippingMinor: number | null;
-  totalMinor: number;
-  totalVatMinor: number;
-}
+/** The displayed minimum is not a charge. Only the owner can replace it with a final price. */
+export const ShippingFromMinorSchema = Schema.Int.check(Schema.isGreaterThan(0));
+export const QuoteTotalsSchema = Schema.Struct({
+  netMinor: Schema.Number,
+  paymentMinor: Schema.optional(Schema.Number),
+  shippingFromMinor: Schema.optionalKey(ShippingFromMinorSchema),
+  shippingMinor: Schema.NullOr(Schema.Number),
+  totalMinor: Schema.Number,
+  totalVatMinor: Schema.Number,
+}).check(
+  Schema.makeFilter(
+    (totals) =>
+      totals.shippingFromMinor === undefined ||
+      (totals.shippingMinor === 0 && (totals.paymentMinor ?? 0) === 0),
+  ),
+);
 export interface Quote {
   /** All lines and totals verified, but the discounted goods alone fall short of the order minimum. */
   belowMinimum?: true;
@@ -29,7 +38,7 @@ export interface Quote {
   issues: string[];
   lineIssues?: QuoteLineIssue[];
   priceChanged: boolean;
-  totals?: QuoteTotals | null;
+  totals?: typeof QuoteTotalsSchema.Type | null;
 }
 
 const quoteLine = Schema.Struct({
@@ -89,17 +98,7 @@ export const isCartQuote = Schema.is(
       ),
     ),
     priceChanged: Schema.Boolean,
-    totals: Schema.optional(
-      Schema.NullOr(
-        Schema.Struct({
-          netMinor: Schema.Number,
-          paymentMinor: Schema.optional(Schema.Number),
-          shippingMinor: Schema.NullOr(Schema.Number),
-          totalMinor: Schema.Number,
-          totalVatMinor: Schema.Number,
-        }),
-      ),
-    ),
+    totals: Schema.optional(Schema.NullOr(QuoteTotalsSchema)),
   }),
 );
 

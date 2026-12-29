@@ -212,10 +212,11 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
     selectItem(ALL_ERP_IMPORTS, t(key('filters.allErpImports'))),
     ...orderErpImportFilters.map((value) => selectItem(value, t(key(`filters.erpImportValues.${value}`)))),
   ];
-  const selected = Object.values(selectedOrders);
+  // A selected order may have had its freight confirmed in the open panel since it was selected.
+  const onPage = new Map<string, Order>(orders.map((order) => [order.id, order]));
+  const selected = Object.values(selectedOrders).map((order) => onPage.get(order.id) ?? order);
   const selection: RowSelection = Object.fromEntries(selected.map((order) => [order.id, true]));
   const setSelection = (next: RowSelection) => {
-    const onPage = new Map<string, Order>(orders.map((order) => [order.id, order]));
     setSelectedOrders((current) =>
       Object.fromEntries(
         Object.keys(next).flatMap((id) => {
@@ -226,7 +227,7 @@ const useOrdersPage = ({ context, legalEntityId }: OrdersPageContentProps) => {
     );
   };
   const availableBulkStatuses = commonOrderTransitions(selected);
-  const selectedOrdersAreFinal = selected.every((order) => transitionsFrom(order.status).length === 0);
+  const selectedOrdersAreFinal = selected.every((order) => transitionsFrom(order).length === 0);
   const selectedStatusItems = availableBulkStatuses.map((value) =>
     selectItem(value, statusPresentation('order', value).label),
   );

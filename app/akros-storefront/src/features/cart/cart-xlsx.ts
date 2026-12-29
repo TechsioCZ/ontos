@@ -1,8 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { Unzipped } from "fflate";
-import type { CartLine } from "./cart-state";
-import { XLSX_MAX_BYTES, XLSX_MAX_ROWS, cartFileItems } from "./cart-file";
-import type { CartFileHeader, CartFileRecord } from "./cart-file";
+import { XLSX_MAX_BYTES, XLSX_MAX_ROWS, cartFileRows } from "./cart-file";
+import type { CartFileCell, CartFileLine, CartFileRecord, CartFileTemplate } from "./cart-file";
 
 /**
  * The cart as an XLSX workbook and an XLSX upload back as records. Only what the cart needs: one sheet, inline and
@@ -32,37 +31,19 @@ const xmlText = (value: string) =>
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
 
-/** A sheet cell: text (always an inline string, so `=`, `+`, `-` or `@` stay text) or a number written as a number. */
-type Cell = { text: string } | { number: number };
-
-const cellXml = (value: Cell, reference: string) =>
-  "number" in value
-    ? `<c r="${reference}"><v>${value.number}</v></c>`
+/** Inline strings keep leading zeros and formula-like SKUs as text. */
+const cellXml = (value: CartFileCell, reference: string) =>
+  "quantity" in value
+    ? `<c r="${reference}"><v>${value.quantity}</v></c>`
     : `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${xmlText(value.text)}</t></is></c>`;
 
-/** The export has four columns, A to D. */
 const columnName = (index: number) => String.fromCodePoint(65 + index);
 
-/** The cart as an XLSX workbook: a header row (code, name, quantity, unit), then one row per cart line. */
 export const toXlsx = (
-  lines: readonly Pick<CartLine, "name" | "quantity" | "sku" | "unit" | "variantLabel">[],
-  header: CartFileHeader,
+  lines: readonly CartFileLine[],
+  template: CartFileTemplate,
 ): Uint8Array<ArrayBuffer> => {
-  const rows: Cell[][] = [
-    [
-      { text: header.code },
-      { text: header.name },
-      { text: header.quantity },
-      { text: header.unit },
-    ],
-    ...cartFileItems(lines).map((item): Cell[] => [
-      { text: item.code },
-      { text: item.name },
-      { number: item.quantity },
-      { text: item.unit },
-    ]),
-  ];
-  const sheetData = rows
+  const sheetData = cartFileRows(lines, template)
     .map((values, index) => {
       const reference = index + 1;
       const cells = values.map((value, column) =>

@@ -18186,6 +18186,14 @@
           "required": false,
           "type": "integer"
         },
+        "200.checkout.parcelTariffs.DPD.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.checkout.parcelTariffs.PPL": {
           "enum": [],
           "required": true,
@@ -18215,6 +18223,14 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
         },
         "200.checkout.paymentAvailable": {
           "enum": [],
@@ -18277,6 +18293,11 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.checkout.shippingMethods[].fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.checkout.shippingMethods[].id": {
           "enum": [
@@ -19081,6 +19102,11 @@
           "required": false,
           "type": "object"
         },
+        "200.orders[].shipping.fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.orders[].shipping.label": {
           "enum": [],
           "required": true,
@@ -19258,6 +19284,26 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.orderStatus.toptrans": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.toptrans.amountMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.toptrans.currency": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.toptrans.pending": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus.updatedAt": {
           "enum": [],
@@ -21352,6 +21398,14 @@
           "required": false,
           "type": "integer"
         },
+        "200.checkout.parcelTariffs.DPD.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.checkout.parcelTariffs.PPL": {
           "enum": [],
           "required": true,
@@ -21381,6 +21435,14 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
         },
         "200.checkout.paymentAvailable": {
           "enum": [],
@@ -21443,6 +21505,11 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.checkout.shippingMethods[].fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.checkout.shippingMethods[].id": {
           "enum": [
@@ -22239,6 +22306,11 @@
           "required": false,
           "type": "object"
         },
+        "200.orders[].shipping.fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.orders[].shipping.label": {
           "enum": [],
           "required": true,
@@ -22416,6 +22488,26 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.orderStatus.toptrans": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.toptrans.amountMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.toptrans.currency": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.toptrans.pending": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus.updatedAt": {
           "enum": [],
@@ -24866,6 +24958,14 @@
           "required": false,
           "type": "integer"
         },
+        "200.checkout.parcelTariffs.DPD.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.checkout.parcelTariffs.PPL": {
           "enum": [],
           "required": true,
@@ -24895,6 +24995,14 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
         },
         "200.checkout.paymentAvailable": {
           "enum": [],
@@ -24957,6 +25065,11 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.checkout.shippingMethods[].fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.checkout.shippingMethods[].id": {
           "enum": [
@@ -25761,6 +25874,11 @@
           "required": false,
           "type": "object"
         },
+        "200.orders[].shipping.fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.orders[].shipping.label": {
           "enum": [],
           "required": true,
@@ -25938,6 +26056,26 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.orderStatus.toptrans": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.toptrans.amountMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.toptrans.currency": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.toptrans.pending": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus.updatedAt": {
           "enum": [],
@@ -28244,6 +28382,14 @@
           "required": false,
           "type": "integer"
         },
+        "200.checkout.parcelTariffs.DPD.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.checkout.parcelTariffs.PPL": {
           "enum": [],
           "required": true,
@@ -28273,6 +28419,14 @@
           "enum": [],
           "required": false,
           "type": "integer"
+        },
+        "200.checkout.parcelTariffs.PPL.weightLimitScope": {
+          "enum": [
+            "parcel",
+            "shipment"
+          ],
+          "required": false,
+          "type": "string"
         },
         "200.checkout.paymentAvailable": {
           "enum": [],
@@ -28335,6 +28489,11 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.checkout.shippingMethods[].fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.checkout.shippingMethods[].id": {
           "enum": [
@@ -29131,6 +29290,11 @@
           "required": false,
           "type": "object"
         },
+        "200.orders[].shipping.fromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.orders[].shipping.label": {
           "enum": [],
           "required": true,
@@ -29308,6 +29472,26 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.orderStatus.toptrans": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.toptrans.amountMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.toptrans.currency": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.toptrans.pending": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus.updatedAt": {
           "enum": [],
@@ -31168,6 +31352,7 @@
         "body.command._tag": {
           "enum": [
             "AbandonStorefrontSubmission",
+            "ChangeStorefrontPayment",
             "PlaceStorefrontOrder",
             "RecordStorefrontPayment",
             "StartStorefrontPayment"
@@ -31222,6 +31407,30 @@
         },
         "body.command.clientRequestId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.confirmation": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.command.confirmation.expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.confirmation.expectedTotalMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.confirmation.paymentMethod": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
+            "CASH_ON_DELIVERY"
+          ],
           "required": false,
           "type": "string"
         },
@@ -31301,6 +31510,11 @@
           "type": "boolean"
         },
         "body.command.expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.expectedShippingFromMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
@@ -31944,6 +32158,35 @@
           "required": false,
           "type": "string"
         },
+        "200.paymentAlternatives": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.paymentAlternatives[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.paymentAlternatives[].expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.paymentAlternatives[].expectedTotalMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.paymentAlternatives[].paymentMethod": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
+            "CASH_ON_DELIVERY"
+          ],
+          "required": true,
+          "type": "string"
+        },
         "200.paymentMinor": {
           "enum": [],
           "required": false,
@@ -31959,6 +32202,11 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.shippingFromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.shippingPriceMinor": {
           "enum": [],
@@ -32006,6 +32254,7 @@
         "body.command._tag": {
           "enum": [
             "AbandonStorefrontSubmission",
+            "ChangeStorefrontPayment",
             "PlaceStorefrontOrder",
             "RecordStorefrontPayment",
             "StartStorefrontPayment"
@@ -32060,6 +32309,30 @@
         },
         "body.command.clientRequestId": {
           "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.confirmation": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.command.confirmation.expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.confirmation.expectedTotalMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.confirmation.paymentMethod": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
+            "CASH_ON_DELIVERY"
+          ],
           "required": false,
           "type": "string"
         },
@@ -32139,6 +32412,11 @@
           "type": "boolean"
         },
         "body.command.expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.expectedShippingFromMinor": {
           "enum": [],
           "required": false,
           "type": "integer"
@@ -32778,6 +33056,35 @@
           "required": false,
           "type": "string"
         },
+        "200.paymentAlternatives": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.paymentAlternatives[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.paymentAlternatives[].expectedPaymentPriceMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.paymentAlternatives[].expectedTotalMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.paymentAlternatives[].paymentMethod": {
+          "enum": [
+            "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
+            "CASH_ON_DELIVERY"
+          ],
+          "required": true,
+          "type": "string"
+        },
         "200.paymentMinor": {
           "enum": [],
           "required": false,
@@ -32793,6 +33100,11 @@
           ],
           "required": false,
           "type": "string"
+        },
+        "200.shippingFromMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.shippingPriceMinor": {
           "enum": [],

@@ -184,8 +184,13 @@ let omitEvidence: boolean;
 let hideProduct: boolean;
 let returnedVariantCount: number;
 let productDelayMs: number;
+let contentReply: (() => Response | Promise<Response>) | null;
 
 // Market-directory and market-offer discovery are genuine prerequisite HTTP reads, not search reads.
+const contentRequests = () =>
+  network.requests.filter((request) =>
+    new URL(request.url).pathname.endsWith("/search-suggestions"),
+  );
 const productRequests = () =>
   requests
     .map(({ query }) => query.view.storefrontCatalog)
@@ -233,6 +238,9 @@ const serveSearch = (catalog: ReturnType<typeof ownerDouble>) =>
     if (!new URL(request.url).pathname.endsWith("/search-suggestions")) {
       return await catalog(request);
     }
+    if (contentReply) {
+      return await contentReply();
+    }
     return Response.json({
       groups: [
         {
@@ -262,6 +270,7 @@ beforeEach(async () => {
   hideProduct = false;
   returnedVariantCount = 2;
   productDelayMs = 0;
+  contentReply = null;
   network = await serveSearch(
     ownerDouble(async (owner) => {
       const rawPayload = {
@@ -284,6 +293,13 @@ beforeEach(async () => {
                 marketRef,
                 sellingLegalEntityRef,
                 storefrontRef: { appId: "akros-storefront", tenantId: "search-test-tenant" },
+              },
+              {
+                channel: "B2B",
+                effectivePeriod,
+                marketRef,
+                sellingLegalEntityRef,
+                storefrontRef: { appId: "akros-b2b", tenantId: "search-test-tenant" },
               },
             ],
             markets: [
@@ -445,11 +461,89 @@ describe("header search BFF", () => {
         { kind: "page", name: "page-faq", path: "/faq" },
       ],
     });
-    const request = network.requests.find((entry) =>
-      new URL(entry.url).pathname.endsWith("/search-suggestions"),
-    );
-    expect(await request?.json()).toEqual({ locale: "cs", query: "din" });
+    const [request] = contentRequests();
+    expect(await request.json()).toEqual({ locale: "cs", query: "din" });
+    expect(request.headers.has("ontos-customer-session")).toBe(false);
+    expect(request.headers.has("cookie")).toBe(false);
   });
+  it("keeps ready hits partial when only content times out, then recovers on the next ask", async () => {
+    await context.run(() => server.getCategoryTree());
+    contentReply = async () => {
+      await delay(1200);
+      return Response.json({ state: "disabled" });
+    };
+    const started = Date.now();
+    const first = await ask("din");
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const partial: unknown = await first.json();
+    expect(partial).toMatchObject({
+      categories: [{ id: "c2" }],
+      items: [{ productId: "p1" }],
+      partial: true,
+      total: 37,
+    });
+    expect(partial).not.toHaveProperty("content");
+    contentReply = null;
+    const second = await ask("din");
+    const recovered: unknown = await second.json();
+    expect(recovered).not.toHaveProperty("partial");
+    expect(recovered).toMatchObject({
+      content: [{ kind: "article" }, { kind: "page" }],
+      items: [{ productId: "p1" }],
+      total: 37,
+    });
+    await network.idle();
+    expect(contentRequests()).toHaveLength(2);
+  });
+  it.each([
+    { body: { code: "unavailable" }, status: 503 },
+    { body: { groups: [{ group: "CONTENT", items: [{}] }], state: "suggestions" }, status: 200 },
+  ])(
+    "never treats failed content as a complete zero-hit answer (HTTP $status)",
+    async ({ body, status }) => {
+      hideProduct = true;
+      contentReply = () => Response.json(body, { status });
+      const response = await ask("missing");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ categories: [], items: [], partial: true, total: 0 });
+      await network.idle();
+      expect(contentRequests()).toHaveLength(1);
+    },
+  );
+  it.each([
+    { groups: [{ group: "CONTENT", items: [] }], state: "suggestions" },
+    { groups: [], state: "suggestions" },
+    { state: "disabled" },
+    { state: "empty_query" },
+  ])("accepts a valid empty content answer without asking again %#", async (body) => {
+    hideProduct = true;
+    contentReply = () => Response.json(body);
+    const response = await ask("missing");
+    expect(await response.json()).toEqual({ categories: [], items: [], total: 0 });
+    expect(contentRequests()).toHaveLength(1);
+  });
+  it.each([
+    { brand: "akros", channel: "B2B" },
+    { brand: "sroubshop", channel: "B2C" },
+  ] as const)(
+    "skips content without marking $brand $channel partial",
+    async ({ brand, channel }) => {
+      rstest.stubEnv("STOREFRONT_BRAND", brand);
+      rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business-test-client");
+      rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+      const { inChannel } = await import("@/ontos/channel");
+      const response = await inChannel(channel, () => ask("din"));
+      expect(response.status).toBe(200);
+      const body: unknown = await response.json();
+      expect(body).toMatchObject({ items: [{ productId: "p1" }] });
+      expect(body).not.toHaveProperty("content");
+      expect(body).not.toHaveProperty("partial");
+      await network.idle();
+      expect(contentRequests()).toHaveLength(0);
+    },
+  );
   it("routes an exact variant SKU to that variant with its own price without a full read", async () => {
     const bodyResponse = await ask("933a2m8");
     const body = parseSearchResponse(await bodyResponse.json());

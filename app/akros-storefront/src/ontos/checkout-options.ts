@@ -6,6 +6,8 @@ import { Effect, Option, Schema } from "effect";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
+import { getBrandId } from "@/brand/market-policy";
+import { ShippingFromMinorSchema } from "./cart-quote";
 import type { MarketReadOperation } from "./market";
 import { getActiveMarket, marketReadsFor } from "./active-market";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
@@ -13,6 +15,18 @@ import { onlinePaymentGateway } from "./config";
 import { isComgateCurrency } from "./comgate";
 import { storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
+
+/** A zero charge for AKROS TOPTRANS is never a free rate, even above the parcel threshold. */
+export const isShippingPrice = (
+  method: string | undefined,
+  priceMinor: number | undefined,
+  fromMinor: number | undefined,
+) => {
+  if (method !== "TOPTRANS" || getBrandId() !== "akros") {
+    return fromMinor === undefined;
+  }
+  return fromMinor === undefined ? priceMinor !== undefined && priceMinor > 0 : priceMinor === 0;
+};
 
 const CheckoutOptions = Schema.Struct({
   carrierTrackingAvailable: Schema.Boolean,
@@ -26,17 +40,29 @@ const CheckoutOptions = Schema.Struct({
         /** The offered shipping methods this payment goes with; OntOS refuses any other pairing. */
         shippingMethodIds: Schema.Array(Schema.String),
         title: Schema.String,
-      }),
+      }).check(
+        Schema.makeFilter(
+          (payment) =>
+            !payment.shippingMethodIds.includes("TOPTRANS") ||
+            getBrandId() !== "akros" ||
+            (payment.id !== "ONLINE_GATEWAY" && payment.priceMinor === 0),
+        ),
+      ),
     ),
   ),
   shippingMethods: Schema.mutable(
     Schema.Array(
       Schema.Struct({
+        fromMinor: Schema.optionalKey(ShippingFromMinorSchema),
         id: Schema.String,
         pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
         title: Schema.String,
-      }),
+      }).check(
+        Schema.makeFilter(({ fromMinor, id, priceMinor }) =>
+          isShippingPrice(id, priceMinor, fromMinor),
+        ),
+      ),
     ),
   ),
 });

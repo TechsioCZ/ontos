@@ -38,6 +38,8 @@ export interface Draft {
   readonly phone: string;
   readonly postalCode: string;
   readonly reason: string;
+  /** False only while a freight estimate still needs the customer's agreement. Never sent to the owner. */
+  readonly shippingAgreed?: boolean;
   readonly shippingMethod: ShippingMethod | null;
   readonly shippingPriceText: string;
   readonly street: string;
@@ -73,6 +75,11 @@ const draftLineOf = (line: Order['lines'][number], index: number): DraftLine => 
   return line.variantName === undefined ? withVariant : { ...withVariant, variantName: line.variantName };
 };
 
+const shippingPriceText = (order: Order) =>
+  order.shipping === undefined || order.shipping.fromMinor !== undefined
+    ? ''
+    : moneyInputText(order.shipping.priceMinor / 100);
+
 /** The draft of an existing order, read from the register. */
 export const draftOf = (order: Order): Draft => ({
   city: order.deliveryAddress?.city ?? '',
@@ -84,8 +91,9 @@ export const draftOf = (order: Order): Draft => ({
   phone: order.contact?.phone ?? '',
   postalCode: order.deliveryAddress?.postalCode ?? '',
   reason: '',
+  shippingAgreed: order.shipping?.fromMinor === undefined,
   shippingMethod: order.shipping?.method ?? null,
-  shippingPriceText: order.shipping === undefined ? '' : moneyInputText(order.shipping.priceMinor / 100),
+  shippingPriceText: shippingPriceText(order),
   street: order.deliveryAddress?.street ?? '',
 });
 
@@ -115,6 +123,7 @@ export const sameOrderDraft = (left: Draft, right: Draft): boolean =>
   left.phone.trim() === right.phone.trim() &&
   left.postalCode.trim() === right.postalCode.trim() &&
   left.reason.trim() === right.reason.trim() &&
+  left.shippingAgreed === right.shippingAgreed &&
   left.shippingMethod === right.shippingMethod &&
   parseAmount(left.shippingPriceText) === parseAmount(right.shippingPriceText) &&
   left.street.trim() === right.street.trim() &&
@@ -141,28 +150,52 @@ const contactOf = (draft: Draft) => [draft.name, draft.email, draft.phone].map((
 const sameTexts = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((text, index) => text === right[index]);
 
+/** A blank, unconfirmed estimate stays pending on e.g. a note edit. Only an agreed positive amount books freight. */
+export const shippingEdit = (draft: Draft, base: Draft) => {
+  const price = parseAmount(draft.shippingPriceText);
+  if (base.shippingAgreed !== false) {
+    return { invalid: draft.shippingMethod !== null && price === null, needsAgreement: false, price };
+  }
+  const untouched = draft.shippingPriceText.trim() === '' && draft.shippingAgreed === false;
+  const positive = price !== null && Number.isSafeInteger(price) && price > 0;
+  return {
+    invalid: draft.shippingMethod !== base.shippingMethod || (!untouched && !positive),
+    needsAgreement: positive && draft.shippingAgreed !== true,
+    price: positive ? price : null,
+  };
+};
+
 /**
  * The totals the edited order would have, net first as the server computes them. An order stored by the gross-first
  * rule keeps its stored totals (the server refuses changing its amounts).
  */
 export const previewOrderTotals = (
   order: Pick<Order, 'payment' | 'pricesIncludeVat' | 'totalMinor' | 'totalVatMinor'>,
-  parsedLines: readonly { readonly line: DraftLine; readonly price: number | null; readonly quantity: number | null }[],
+  parsedLines: readonly {
+    readonly line: DraftLine;
+    readonly price: number | null;
+    readonly quantity: number | null;
+    readonly snapshot?: Order['lines'][number] | undefined;
+  }[],
   shippingMethod: ShippingMethod | null,
   shippingPrice: number | null,
+  shippingVatRate = 21,
 ) => {
   if (order.pricesIncludeVat === true) {
     return { totalMinor: order.totalMinor, totalVatMinor: order.totalVatMinor };
   }
   const totalsInput = {
-    lines: parsedLines.flatMap(({ line, price, quantity }) =>
-      price === null || quantity === null ? [] : [{ quantity, unitPriceMinor: price, vatRate: line.vatRate }],
+    // The owner retains cutting and dealer discounts on untouched goods; a rounded display unit cannot reproduce them.
+    lines: parsedLines.flatMap(({ line, price, quantity, snapshot }) =>
+      price === null || quantity === null
+        ? []
+        : [snapshot ?? { quantity, unitPriceMinor: price, vatRate: line.vatRate }],
     ),
     payment: order.payment,
   };
   return orderTotals(
     shippingMethod !== null && shippingPrice !== null
-      ? { ...totalsInput, shipping: { priceMinor: shippingPrice, vatRate: 21 } }
+      ? { ...totalsInput, shipping: { priceMinor: shippingPrice, vatRate: shippingVatRate } }
       : totalsInput,
   );
 };
@@ -208,7 +241,10 @@ export const editCommandOf = (
   draft: Draft,
   base: Draft,
 ): EditCommand | null => {
-  const shippingPrice = parseAmount(draft.shippingPriceText);
+  const { invalid, needsAgreement, price: shippingPrice } = shippingEdit(draft, base);
+  if (invalid || needsAgreement) {
+    return null;
+  }
   const linesChanged = !sameLines(draft.lines, base.lines);
   const shippingChanged =
     draft.shippingMethod !== null &&

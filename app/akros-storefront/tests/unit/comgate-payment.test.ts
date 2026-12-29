@@ -80,10 +80,12 @@ describe("Comgate status mapping", () => {
     ["CANCELLED", "CANCELLED"],
     ["PENDING", "PENDING"],
     ["AUTHORIZED", "PENDING"],
-    ["SOMETHING_NEW", "FAILED"],
-    ["paid", "FAILED"],
+    ["FAILED", "FAILED"],
   ])("maps %s to %s", (status, outcome) => {
     expect(mapComgateStatus(status)).toBe(outcome);
+  });
+  it.each(["SOMETHING_NEW", "paid"])("does not unlock another payment on %s", (status) => {
+    expect(mapComgateStatus(status)).toBeUndefined();
   });
 });
 

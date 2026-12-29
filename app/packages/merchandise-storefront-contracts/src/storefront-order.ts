@@ -187,6 +187,23 @@ export const StartStorefrontPaymentCommandSchema = Schema.TaggedStruct('StartSto
 });
 export type StartStorefrontPaymentCommand = typeof StartStorefrontPaymentCommandSchema.Type;
 
+export const StorefrontPaymentAlternativeSchema = Schema.Struct({
+  expectedPaymentPriceMinor: MinorAmountSchema,
+  expectedTotalMinor: MinorAmountSchema,
+  paymentMethod: Schema.Literals(['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE']),
+});
+export type StorefrontPaymentAlternative = typeof StorefrontPaymentAlternativeSchema.Type;
+
+/** Without confirmation this is a read-only quotation. A write must repeat the selected method and both amounts. */
+export const ChangeStorefrontPaymentCommandSchema = Schema.TaggedStruct('ChangeStorefrontPayment', {
+  clientRequestId: StartStorefrontPaymentCommandSchema.fields.clientRequestId,
+  confirmation: Schema.optionalKey(StorefrontPaymentAlternativeSchema),
+  customerAccountId: ApplyPlaceStorefrontOrderCommandSchema.fields.customerAccountId,
+  marketId: Schema.optionalKey(MarketIdSchema),
+  orderId: OrderIdSchema,
+});
+export type ChangeStorefrontPaymentCommand = typeof ChangeStorefrontPaymentCommandSchema.Type;
+
 /**
  * Settles a submission whose answer the storefront lost: under the same company write lock that places orders, it answers
  * the order placed for this `clientRequestId` (outcome REPLAYED) or, when there is none, records the submission as
@@ -203,6 +220,7 @@ export const StorefrontOrderCommandSchema = Schema.Union([
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
   StartStorefrontPaymentCommandSchema,
+  ChangeStorefrontPaymentCommandSchema,
   AbandonStorefrontSubmissionCommandSchema,
 ]);
 export type StorefrontOrderCommand = typeof StorefrontOrderCommandSchema.Type;
@@ -231,6 +249,7 @@ export const StorefrontOrderResultSchema = Schema.Struct({
     }),
   ),
   payment: Schema.optionalKey(OrderPaymentSchema),
+  paymentAlternatives: StorefrontPaymentAlternativeSchema.pipe(Schema.Array, Schema.optionalKey),
   paymentMinor: Schema.optionalKey(MinorAmountSchema),
   paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
   shippingFromMinor: Schema.optionalKey(MinorAmountSchema.check(Schema.isGreaterThan(0))),

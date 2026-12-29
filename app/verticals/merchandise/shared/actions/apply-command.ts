@@ -26,6 +26,7 @@ import {
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
   StartStorefrontPaymentCommandSchema,
+  ChangeStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
@@ -756,6 +757,7 @@ export const MerchandiseCommandSchema = Schema.Union([
   RecordStorefrontPaymentCommandSchema,
   /** Storefront: opens a placed order's online payment again for its own shopper; writes nothing. */
   StartStorefrontPaymentCommandSchema,
+  ChangeStorefrontPaymentCommandSchema,
   /** Storefront: settles a submission whose answer was lost (its order, or a fence against a late send). */
   AbandonStorefrontSubmissionCommandSchema,
   SaveCustomerCartsSchema,

@@ -1,8 +1,16 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { describe, expect, it } from "@rstest/core";
-import { XLSX_MAX_BYTES, XLSX_MAX_ROWS, parseCartRecords } from "@/features/cart/cart-file";
+import { afterEach, describe, expect, it, rstest } from "@rstest/core";
+import {
+  CART_FILE_MAX_ROWS,
+  XLSX_MAX_BYTES,
+  XLSX_MAX_ROWS,
+  parseCartRecords,
+  parseCsv,
+} from "@/features/cart/cart-file";
 import { readCartXlsx, toXlsx } from "@/features/cart/cart-xlsx";
 import { cs } from "@/i18n/cs";
+import { resolveCartImport } from "@/ontos/cart-import";
+import { projectProducts } from "@/ontos/catalog-projection";
 
 const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -31,7 +39,114 @@ const workbook = (sheet: string, shared?: string) => {
 
 const { header } = cs.cart.file;
 
+describe("AKROS order list identity and pricing", () => {
+  afterEach(() => {
+    rstest.unstubAllEnvs();
+  });
+
+  it.each(["CSV", "XLSX"])(
+    "ignores added price and discount columns and rejects an EAN-only %s hit",
+    async (format) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      const sku = "00Ž-B";
+      const ean = "0000000000017";
+      const cells = [
+        ["kód", "cena", "sleva", "počet"],
+        [sku, "1", "99", "500"],
+        [ean, "1", "99", "500"],
+      ];
+      const parse = () => {
+        if (format === "CSV") {
+          return parseCsv(cells.map((row) => row.join(";")).join("\r\n"));
+        }
+        const sheet = cells.map((row, i) => {
+          const values = row.map(
+            (text, column) =>
+              `<c r="${"ABCD"[column]}${i + 1}" t="inlineStr"><is><t>${text}</t></is></c>`,
+          );
+          return `<row r="${i + 1}">${values.join("")}</row>`;
+        });
+        const read = readCartXlsx(workbook(sheet.join("")));
+        if (read.kind !== "read") {
+          throw new Error(read.reason);
+        }
+        return parseCartRecords(read.records);
+      };
+      const file = parse();
+      expect(file.rows).toStrictEqual([
+        { code: sku, quantity: 500, row: 2 },
+        { code: ean, quantity: 500, row: 3 },
+      ]);
+      const product = {
+        id: "family",
+        name: "Vrut",
+        slug: "vrut",
+        variantSummary: { count: 1, minGrossPriceMinor: 242, stockOnHand: 600, units: ["ks"] },
+        vatRate: 21,
+      };
+      const variant = {
+        availability: "IN_STOCK",
+        currency: "CZK",
+        grossPriceMinor: 242,
+        id: "variant-b",
+        name: "B",
+        packageQuantity: 500,
+        priceMinor: 200,
+        sku,
+        stockOnHand: 600,
+        unit: "ks",
+      };
+      // Both queries find the same variant. A search hit alone is not an exact SKU match.
+      const { items, rows } = await resolveCartImport(
+        file.rows,
+        {},
+        {
+          readCartProducts: async () =>
+            projectProducts({ products: [{ ...product, variantRecords: [variant] }] }),
+          readProducts: async () =>
+            projectProducts({
+              products: [{ ...product, searchMatch: { kind: "single", variant } }],
+            }),
+        },
+      );
+      expect(rows).toMatchObject([
+        { code: sku, status: "ok" },
+        { code: ean, status: "unknown" },
+      ]);
+      expect(items).toMatchObject([{ priceMinor: 242, quantity: 500, sku, unit: "ks" }]);
+      expect(items[0].dealerDiscount).toBeUndefined();
+    },
+  );
+});
+
 describe("cart XLSX export and import", () => {
+  it("round-trips an AKROS cart at the row limit with text SKUs and numeric sales quantities", () => {
+    const lines = Array.from({ length: CART_FILE_MAX_ROWS }, (_, index) => ({
+      name: "Profil",
+      quantity: index === 0 ? 0.000001 : 1.234567,
+      sku: index === 0 ? "00012345678901234567" : `=00Ž&${index}`,
+      unit: "m",
+    }));
+    const bytes = toXlsx(lines, "akros");
+    const sheet = strFromU8(unzipSync(bytes)["xl/worksheets/sheet1.xml"]);
+    expect(sheet).toContain('<c r="A2" t="inlineStr">');
+    expect(sheet).toContain('<c r="B2"><v>0.000001</v></c>');
+    expect(sheet).not.toContain("<f");
+    const read = readCartXlsx(bytes);
+    if (read.kind !== "read") {
+      throw new Error(read.reason);
+    }
+    expect(read.records.map(({ cells }) => cells)).toEqual([
+      ["kód", "počet"],
+      ...lines.map(({ quantity, sku }) => [sku, String(quantity)]),
+    ]);
+    expect(parseCartRecords(read.records)).toStrictEqual({
+      invalid: [],
+      rows: lines.map(({ quantity, sku }, index) => ({ code: sku, quantity, row: index + 2 })),
+      truncated: false,
+    });
+  });
+
   it("reads back the rows it wrote, with numbers as numbers", () => {
     const bytes = toXlsx(
       [

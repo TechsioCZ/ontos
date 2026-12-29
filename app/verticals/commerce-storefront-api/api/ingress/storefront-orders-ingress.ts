@@ -5,6 +5,7 @@ import {
   AbandonStorefrontSubmissionCommandSchema,
   ApplyPlaceStorefrontOrderCommandSchema,
   StartStorefrontPaymentCommandSchema,
+  ChangeStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import type {
@@ -81,6 +82,7 @@ const admitCustomer = (
   const named =
     Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command) ||
     Schema.is(AbandonStorefrontSubmissionCommandSchema)(command) ||
+    Schema.is(ChangeStorefrontPaymentCommandSchema)(command) ||
     Schema.is(StartStorefrontPaymentCommandSchema)(command)
       ? command
       : undefined;

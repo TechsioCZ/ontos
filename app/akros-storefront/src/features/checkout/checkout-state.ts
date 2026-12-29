@@ -13,6 +13,8 @@ import { cs } from "@/i18n/cs";
 export type CheckoutValidationMessages = Dictionary["checkout"]["validation"];
 
 export interface DeliveryMethod {
+  /** Freight still to be confirmed. The zero in priceMinor is not a free delivery. */
+  fromMinor?: number;
   id: string;
   pickupBranches?: readonly { readonly code: AkrosPickupBranch; readonly title: string }[];
   priceMinor: number;
@@ -294,9 +296,10 @@ export interface CheckoutTotals {
   net: number | null;
   payment: number;
   shipping: number | null;
+  shippingFromMinor?: number;
   /** The goods' gross, net first; null while a line has no verified net price. */
   subtotal: number | null;
-  /** The order's total comes only from the OntOS quote (shipping is added as a fixed gross there). */
+  /** The owner's quoted amount. With provisional freight this covers the goods only. */
   total: number | null;
   vat: number | null;
 }
@@ -308,12 +311,13 @@ export const getCheckoutTotals = (
   paymentMethods: readonly PaymentMethod[] = [],
 ): CheckoutTotals => {
   const subtotal = getCartSubtotal(cart);
-  const shipping = getDelivery(draft, methods)?.priceMinor ?? null;
+  const delivery = getDelivery(draft, methods);
   const payment = getPayment(draft, paymentMethods)?.priceMinor ?? 0;
   return {
     subtotal,
     // Keep subtotal, shipping, payment, total, then tax in the public totals order.
-    shipping,
+    shipping: delivery?.priceMinor ?? null,
+    shippingFromMinor: delivery?.fromMinor,
     // Payment and total precede the server-only tax amounts.
     payment,
     total: null,

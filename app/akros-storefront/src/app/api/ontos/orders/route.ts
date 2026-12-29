@@ -21,7 +21,9 @@ import { createCatalog } from "@/ontos/catalog-model";
 import { storefrontAction } from "@/ontos/gateway";
 import { portalCookie, readAccount } from "@/ontos/account";
 import { readCustomerOrders } from "@/ontos/customer-orders";
-import { readCheckoutOptions } from "@/ontos/checkout-options";
+import { ShippingFromMinorSchema } from "@/ontos/cart-quote";
+import { isShippingPrice, readCheckoutOptions } from "@/ontos/checkout-options";
+import { isOrderFreight } from "@/ontos/checkout-response";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { isOrderMinimum, ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
@@ -50,6 +52,7 @@ const billingCompanyOf = (draft: CheckoutDraft) => {
 const isShownTerms = Schema.is(
   Schema.Struct({
     paymentMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    shippingFromMinor: Schema.optionalKey(ShippingFromMinorSchema),
     shippingMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     totalMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   }),
@@ -77,6 +80,9 @@ const parseOrderBody = async (
     !isClientRequestId(clientRequestId) ||
     !isCheckoutDraft(draft) ||
     !isShownTerms(terms) ||
+    (terms.shippingFromMinor !== undefined &&
+      (!isShippingPrice(draft.deliveryId, terms.shippingMinor, terms.shippingFromMinor) ||
+        terms.paymentMinor !== 0)) ||
     Object.keys(validateAddresses(draft, countries)).length
   ) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
@@ -250,6 +256,8 @@ export const POST = async (request: Request) => {
       expectedTotalMinor: terms.totalMinor,
       // Omitted on older submissions; keep the exact replay digest and let the owner default new orders.
       shipTogether: getBrandId() === "akros" ? draft.shipTogether : undefined,
+      // Only what the shopper saw, never today's offer. Append so old retries keep their original digest.
+      expectedShippingFromMinor: terms.shippingFromMinor,
     };
     const payload = { command, expectedRevision: snapshot.revision };
     const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
@@ -332,7 +340,11 @@ export const POST = async (request: Request) => {
         { headers: responseHeaders, status: 409 },
       );
     }
-    if (!isConfirmedOrder(order)) {
+    if (
+      !isConfirmedOrder(order) ||
+      !isOrderFreight(order) ||
+      !isShippingPrice(delivery.id, order.shippingPriceMinor, order.shippingFromMinor)
+    ) {
       throw new Error(ORDER_UNCONFIRMED);
     }
     const redirectUrl = onlinePaymentRedirectUrl(order, {

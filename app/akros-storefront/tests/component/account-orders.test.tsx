@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "@rstest/core";
+import { toClientBrand } from "@/brand";
+import { BrandProvider } from "@/brand/brand-context";
+import { sroubshop } from "@/brand/sroubshop";
 import { AccountOrderDetail } from "@/features/account/account-order-detail";
 import { AccountOrders } from "@/features/account/account-orders";
 import { CartProvider } from "@/features/cart/cart-provider";
@@ -39,8 +42,92 @@ const orders = [
   order("001", "2026-09-03T10:00:00Z", "DELIVERED"),
 ];
 
+const detail = (saved: CustomerOrder) => (
+  <CartProvider storage={null}>
+    <AccountOrderDetail order={saved} />
+  </CartProvider>
+);
+
+const history = (saved: CustomerOrder) => (
+  <CartProvider storage={null}>
+    <AccountOrders orders={[saved]} total={1} />
+  </CartProvider>
+);
+
 describe("account orders from OntOS", () => {
   afterEach(cleanup);
+
+  const toptransOrder: CustomerOrder = {
+    ...orders[0],
+    lines: [{ ...orders[0].lines[0], quantity: 500 }],
+    payment: { label: "COD", method: "CASH_ON_DELIVERY", priceMinor: 0, status: "UNPAID" },
+    shipping: {
+      fromMinor: 24_000,
+      label: "Toptrans",
+      method: "TOPTRANS",
+      priceMinor: 0,
+      vatRate: 21,
+    },
+    status: "NEW",
+    totalMinor: 605_000,
+    totalVatMinor: 105_000,
+  };
+  const pricedOrder: CustomerOrder = {
+    ...toptransOrder,
+    shipping: { label: "Toptrans", method: "TOPTRANS", priceMinor: 36_000, vatRate: 21 },
+    totalMinor: 641_000,
+    totalVatMinor: 111_248,
+  };
+
+  it("DOP-14/15: displays the booked goods and then replaces the minimum with one charge on detail", () => {
+    const view = render(detail(toptransOrder));
+    const summary = () => view.container.querySelector("dl")?.textContent?.replaceAll(/\s/gu, " ");
+    const lines = () =>
+      view.container.querySelector('[aria-labelledby="account-order-lines"]')?.textContent;
+    const goods = lines();
+    expect(goods).toMatch(/6\s050,00\sKč/u);
+    expect(summary()).toContain("od 240 Kč");
+    expect(summary()).toContain("Zboží s DPH bez dopravy6 050,00 Kč");
+    expect(summary()).toContain("DPH za zboží1 050,00 Kč");
+    expect(summary()).not.toMatch(/Celkem s DPH|zdarma|Dobírka[^·]*·|6 290/iu);
+    expect(screen.getByText(/Přesnou cenu dopravy vám potvrdíme dodatečně/u)).toBeTruthy();
+    view.rerender(detail(pricedOrder));
+    expect(summary()?.match(/360 Kč/gu)).toHaveLength(1);
+    expect(summary()).toContain("Celkem s DPH6 410,00 Kč");
+    expect(summary()).toContain("DPH1 112,48 Kč");
+    expect(document.body.textContent).not.toMatch(/240 Kč|bez dopravy|dodatečně/u);
+    expect(lines()).toBe(goods);
+  });
+
+  it("DOP-14/15: shows the same saved amounts on desktop and mobile history", () => {
+    const view = render(history(toptransOrder));
+    const summaries = () =>
+      ["[data-account-table] tbody", "[data-account-order-cards]"].map((selector) =>
+        view.container.querySelector(selector)?.textContent?.replaceAll(/\s/gu, " "),
+      );
+    expect(view.container.querySelector("thead")?.textContent).not.toContain("Cena celkem");
+    for (const summary of summaries()) {
+      expect(summary).toContain("Zboží s DPH bez dopravy6 050,00 Kč");
+      expect(summary).toContain("TOPTRANS od 240 Kč");
+      expect(summary).toContain("potvrdíme dodatečně");
+      expect(summary).not.toMatch(/zdarma|6 290/iu);
+    }
+    view.rerender(history(pricedOrder));
+    for (const summary of summaries()) {
+      expect(summary).toContain("6 410,00 Kč");
+      expect(summary?.match(/360 Kč/gu)).toHaveLength(1);
+      expect(summary).not.toMatch(/240 Kč|bez dopravy|dodatečně/u);
+    }
+  });
+
+  it("does not add the AKROS freight breakdown to another brand's TOPTRANS history", () => {
+    const view = render(
+      <BrandProvider brand={toClientBrand(sroubshop, "cs")}>{history(pricedOrder)}</BrandProvider>,
+    );
+    const cards = view.container.querySelector("[data-account-order-cards]");
+    expect(cards?.textContent).toMatch(/Cena celkem6\s410,00\sKč/u);
+    expect(cards?.textContent).not.toMatch(/TOPTRANS|360 Kč|dodatečně/u);
+  });
 
   it("offers repeat, detail and filters built from the real order history", async () => {
     render(

@@ -1,4 +1,6 @@
 "use client";
+import { StorefrontOrderStatusSchema } from "@app/merchandise-storefront-contracts/storefront-records";
+import type { StorefrontOrderStatus } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
@@ -8,6 +10,7 @@ import { isOnlinePaymentDue, orderDocumentHref, showPaymentStatus } from "@/onto
 import type { CustomerOrderDocument } from "@/ontos/order-model";
 import { methodName } from "./method-name";
 import { OnlinePaymentDue } from "./online-payment";
+import { toptransPrice } from "./receipt-freight";
 
 /** Polling interval of the live OntOS order status on the confirmation page. */
 const LIVE_ORDER_STATUS_POLL_MS = 10_000;
@@ -29,6 +32,7 @@ type State =
       payment?: StatusPayment;
       status: string | undefined;
       statusLabel: string;
+      toptrans?: StorefrontOrderStatus["toptrans"];
       updatedAt: string;
     }
   | { kind: "missing" }
@@ -56,6 +60,7 @@ const isStatusEnvelope = Schema.is(
     payment: Schema.optionalKey(statusPaymentSchema),
     status: Schema.optionalKey(Schema.Unknown),
     statusLabel: Schema.String,
+    toptrans: StorefrontOrderStatusSchema.fields.toptrans,
     updatedAt: Schema.String.check(
       Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
     ),
@@ -111,6 +116,7 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
             kind: "ready",
             status: isStatusText(body.status) ? body.status : undefined,
             statusLabel: body.statusLabel,
+            toptrans: body.toptrans,
             updatedAt: body.updatedAt,
           };
           if (body.payment !== undefined) {
@@ -183,6 +189,32 @@ const formatTime = (iso: string, locale: string) => {
   return formatter.format(new Date(iso));
 };
 
+const GuestFreight = ({ freight }: { freight: StorefrontOrderStatus["toptrans"] }) => {
+  const t = useDictionary();
+  const brand = useBrand();
+  if (brand.id !== "akros" || freight === undefined) {
+    return null;
+  }
+  return (
+    <span className="block text-sm">
+      TOPTRANS: {toptransPrice(freight, t)}
+      {freight.pending &&
+        ` · Zatím je započtena jen cena zboží. ${t.checkout.delivery.estimateNote}`}
+    </span>
+  );
+};
+
+const orderStatusLabel = (
+  state: Extract<State, { kind: "ready" }>,
+  labels: Readonly<Record<string, string>>,
+) => {
+  const localized = state.status === undefined ? undefined : labels[state.status];
+  return localized === undefined || localized === "" ? state.statusLabel : localized;
+};
+
+const guestPaymentDue = (state: State) =>
+  state.kind === "ready" && isOnlinePaymentDue({ payment: state.payment, status: state.status });
+
 export const LiveOrderStatus = ({
   cardGateway,
   clientRequestId,
@@ -206,13 +238,8 @@ export const LiveOrderStatus = ({
   const copy = checkout.liveStatus;
   const { locale } = useMoney();
   const statusLabels: Readonly<Record<string, string>> = account.orderStatus;
-  const localizedStatus =
-    state.kind === "ready" && state.status !== undefined ? statusLabels[state.status] : undefined;
-
-  const paymentDue =
-    cardGateway &&
-    state.kind === "ready" &&
-    isOnlinePaymentDue({ payment: state.payment, status: state.status });
+  const currentPayment = state.kind === "ready" ? state.payment : undefined;
+  const paymentDue = cardGateway && guestPaymentDue(state);
 
   return (
     <>
@@ -222,12 +249,7 @@ export const LiveOrderStatus = ({
         {state.kind === "error" && copy.error}
         {state.kind === "ready" && (
           <>
-            {copy.current}{" "}
-            <strong>
-              {localizedStatus !== undefined && localizedStatus !== ""
-                ? localizedStatus
-                : state.statusLabel}
-            </strong>
+            {copy.current} <strong>{orderStatusLabel(state, statusLabels)}</strong>
             {state.payment !== undefined && (
               <span className="block text-sm">
                 {copy.payment}{" "}
@@ -237,6 +259,7 @@ export const LiveOrderStatus = ({
                   : null}
               </span>
             )}
+            <GuestFreight freight={state.toptrans} />
             <span className="block text-xs text-(--color-fg-secondary)">
               {copy.updated} {formatTime(state.updatedAt, locale)}
             </span>
@@ -268,7 +291,10 @@ export const LiveOrderStatus = ({
         <OnlinePaymentDue
           clientRequestId={clientRequestId}
           gateway={paymentGateway}
+          key={`${orderId}:${currentPayment?.status}`}
+          onChanged={() => setStore(createOrderStatusStore({ clientRequestId, orderId }))}
           orderId={orderId}
+          paymentStatus={currentPayment?.status}
         />
       )}
     </>

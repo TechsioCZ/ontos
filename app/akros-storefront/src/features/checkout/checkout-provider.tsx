@@ -44,7 +44,7 @@ import {
 } from "@/features/checkout/checkout-state";
 import { useDictionary, useMarketCountries } from "@/ontos/market-context";
 import type { ReceiveCartQuote } from "@/ontos/cart-revalidation";
-import { isCartQuote } from "@/ontos/cart-quote";
+import { isCartQuote, ShippingFromMinorSchema } from "@/ontos/cart-quote";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { guestOrderKey } from "./guest-order-confirmation";
 import { shippingForCart } from "./shipping-for-cart";
@@ -77,6 +77,7 @@ const methodsSchema = Schema.fromJsonString(
     ),
     shippingMethods: Schema.Array(
       Schema.Struct({
+        fromMinor: Schema.optionalKey(ShippingFromMinorSchema),
         id: Schema.String,
         pickupBranches: Schema.optionalKey(AkrosPickupLocationsSchema),
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -239,6 +240,7 @@ export interface CheckoutTerms {
   deliveryId: string;
   paymentMethodId: string;
   paymentMinor: number;
+  shippingFromMinor?: number;
   shippingMinor: number;
 }
 
@@ -252,6 +254,7 @@ const termsOf = (draft: CheckoutDraft, options: ShippingOptions | null): Checkou
         deliveryId: delivery.id,
         paymentMethodId: payment.id,
         paymentMinor: payment.priceMinor,
+        shippingFromMinor: delivery.fromMinor,
         shippingMinor: delivery.priceMinor,
       };
 };
@@ -259,6 +262,7 @@ const sameChoice = (left: CheckoutTerms, right: CheckoutTerms) =>
   left.deliveryId === right.deliveryId && left.paymentMethodId === right.paymentMethodId;
 const sameTerms = (left: CheckoutTerms, right: CheckoutTerms) =>
   sameChoice(left, right) &&
+  left.shippingFromMinor === right.shippingFromMinor &&
   left.shippingMinor === right.shippingMinor &&
   left.paymentMinor === right.paymentMinor;
 
@@ -462,12 +466,14 @@ const requestCartQuote = async (
   return new Response(text, { headers: response.headers, status: response.status });
 };
 
-const checkCartQuote = async (
-  cart: CartState,
-  draft: CheckoutDraft,
-  errors: CheckoutErrors,
-  receiveQuote: ReceiveCartQuote | undefined,
-) => {
+const checkCartQuote = async ({
+  acceptedTerms,
+  cart,
+  draft,
+  errors,
+  receiveQuote,
+  refreshShippingOptions,
+}: PresendInput) => {
   const check = await readCheckoutQuote(await requestCartQuote(cart, draft, receiveQuote), errors);
   if (!check.canCheckout) {
     throw new CartCheckError(
@@ -475,6 +481,12 @@ const checkCartQuote = async (
         ? errors.priceChanged
         : errors.cartUnverifiable(check.issues.join(" ")).replaceAll(/\s+/gu, " "),
     );
+  }
+  // A new freight estimate can leave both the charged shipping and the quoted subtotal unchanged.
+  const shippingFromMinor = isCartQuote(check) ? check.totals?.shippingFromMinor : undefined;
+  if (shippingFromMinor !== acceptedTerms?.shippingFromMinor) {
+    await refreshShippingOptions();
+    throw new CartCheckError(errors.termsChanged);
   }
 };
 
@@ -673,12 +685,14 @@ const placedOrderOf = (
 /** The terms the recap showed: the accepted shipping price and payment fee, and the owner's total when it showed one. */
 interface ShownTerms {
   paymentMinor: number;
+  shippingFromMinor?: number;
   shippingMinor: number;
   totalMinor?: number;
 }
 const shownTermsOf = (accepted: CheckoutTerms, totalMinor: number | undefined): ShownTerms => {
   const terms: ShownTerms = {
     paymentMinor: accepted.paymentMinor,
+    shippingFromMinor: accepted.shippingFromMinor,
     shippingMinor: accepted.shippingMinor,
   };
   if (totalMinor !== undefined) {
@@ -735,7 +749,7 @@ const submitOrder = async ({
       signature,
     };
     if (!pending.sent) {
-      const stop = await presendError({
+      const presend = {
         acceptedTerms,
         cart,
         countries,
@@ -743,7 +757,8 @@ const submitOrder = async ({
         errors,
         receiveQuote,
         refreshShippingOptions,
-      });
+      };
+      const stop = await presendError(presend);
       if (stop !== "") {
         if (stop !== null) {
           checkoutDispatch({ error: stop, type: submitErrorAction });
@@ -751,7 +766,7 @@ const submitOrder = async ({
         return null;
       }
       storage.setItem(key, JSON.stringify(pending));
-      await checkCartQuote(cart, draft, errors, receiveQuote);
+      await checkCartQuote(presend);
     }
     // Persist before sending; an uncertain retry must replay these exact bytes, even after refresh. While this page
     // waits for the answer the submission is in progress, not unconfirmed: only a send that ends without an answer is.

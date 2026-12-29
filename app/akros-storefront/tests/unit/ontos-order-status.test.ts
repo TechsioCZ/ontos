@@ -119,6 +119,64 @@ describe("live order status BFF", () => {
       }
     },
   );
+  it.each(["akros", "sroubshop"])(
+    "DOP-14/15: restricts proof-bound freight to AKROS and strips unrelated fields (%s)",
+    async (brand) => {
+      rstest.stubEnv("STOREFRONT_BRAND", brand);
+      const toptrans = { amountMinor: 24_000, currency: "CZK", pending: true };
+      ownerAnswer = {
+        orderStatus: {
+          clientRequestId,
+          customerAccountId: "fixture-account",
+          id: orderId,
+          number: "OBJ-1",
+          payment: {
+            label: "COD",
+            method: "CASH_ON_DELIVERY",
+            providerRef: "not-for-status",
+            status: "UNPAID",
+          },
+          status: "NEW",
+          toptrans: { ...toptrans, attempts: ["not-for-status"], note: "not-for-status" },
+          totalMinor: 605_000,
+          updatedAt: "2026-12-29T08:00:00.000Z",
+        },
+      };
+      const response = await ask({ clientRequestId, orderId });
+      expect(response.status).toBe(200);
+      const status = {
+        final: false,
+        id: orderId,
+        number: "OBJ-1",
+        payment: { label: "COD", method: "CASH_ON_DELIVERY", status: "UNPAID" },
+        status: "NEW",
+        statusLabel: "Nová",
+        updatedAt: "2026-12-29T08:00:00.000Z",
+      };
+      expect(await response.json()).toEqual(brand === "akros" ? { ...status, toptrans } : status);
+      expect(await gatewayRequests()).toMatchObject([
+        {
+          query: {
+            view: { storefront: true, storefrontOrderStatus: { clientRequestId, orderId } },
+          },
+        },
+      ]);
+    },
+  );
+  it("DOP-14: does not forward freight on a different order's status", async () => {
+    ownerAnswer = {
+      orderStatus: {
+        id: "different-order",
+        number: "OBJ-2",
+        status: "NEW",
+        toptrans: { amountMinor: 24_000, currency: "CZK", pending: true },
+        updatedAt: "2026-12-29T08:00:00.000Z",
+      },
+    };
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(404);
+    expect(await response.json()).not.toHaveProperty("toptrans");
+  });
   it("returns the storefront payment method and status with live order status", async () => {
     ownerAnswer = {
       orderStatus: {

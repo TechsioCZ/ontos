@@ -1807,7 +1807,7 @@ export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPa
       id: order.id,
       number: order.number,
       payment: storefrontPaymentOrderPayment(paymentAttempt),
-      totalMinor: order.totalMinor,
+      totalMinor: paymentAttempt.totalMinor,
     } satisfies StorefrontPaymentOrder;
   },
 );

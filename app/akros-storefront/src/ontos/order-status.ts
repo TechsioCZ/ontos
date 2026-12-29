@@ -1,3 +1,5 @@
+import { StorefrontOrderStatusSchema } from "@app/merchandise-storefront-contracts/storefront-records";
+import type { StorefrontOrderStatus } from "@app/merchandise-storefront-contracts/storefront-records";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrandId } from "@/brand/market-policy";
@@ -34,6 +36,7 @@ export interface LiveOrderStatus {
   };
   status: OntosOrderStatus;
   statusLabel: string;
+  toptrans?: StorefrontOrderStatus["toptrans"];
   updatedAt: string;
 }
 
@@ -64,6 +67,7 @@ const decodeStatus = Schema.decodeUnknownOption(
         }),
       ),
       status: Schema.Literals(orderStatuses),
+      toptrans: StorefrontOrderStatusSchema.fields.toptrans,
       updatedAt: Schema.String,
     }),
   }),
@@ -88,7 +92,7 @@ export const readOrderStatus = async (
   if (value === undefined || value.id !== request.orderId) {
     return null;
   }
-  const { documents, number, payment, status, updatedAt } = value;
+  const { documents, number, payment, status, toptrans, updatedAt } = value;
   const result: LiveOrderStatus = {
     final: status === "DELIVERED" || status === "CANCELLED",
     id: request.orderId,
@@ -100,7 +104,11 @@ export const readOrderStatus = async (
   if (payment !== undefined) {
     result.payment = payment;
   }
-  if (getBrandId() === "sroubshop" && documents !== undefined && documents.length > 0) {
+  const brand = getBrandId();
+  if (brand === "akros" && toptrans !== undefined) {
+    result.toptrans = toptrans;
+  }
+  if (brand === "sroubshop" && documents !== undefined && documents.length > 0) {
     result.documents = documents.map(({ file, kind, number: documentNumber }) => ({
       file: { ...file },
       kind,

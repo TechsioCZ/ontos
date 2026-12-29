@@ -1,3 +1,4 @@
+import { ChangeStorefrontPaymentCommandSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Match, Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
@@ -115,6 +116,13 @@ let startRoute: (
   request: Request,
   createPayment?: typeof createComgatePayment,
 ) => Promise<Response>;
+let changeRoute: (request: Request) => Promise<Response>;
+const confirmation = {
+  expectedPaymentPriceMinor: 4000,
+  expectedTotalMinor: 117_000,
+  paymentMethod: "CASH_ON_DELIVERY",
+} as const;
+let paymentChanges: (typeof ChangeStorefrontPaymentCommandSchema.Type)[];
 let notifyRoute: (request: Request, readStatus?: typeof readComgateStatus) => Promise<Response>;
 let paymentWrites: number;
 let recordCommands: RecordCommand[];
@@ -240,6 +248,7 @@ const recordPayment = (command: RecordCommand) => {
 
 const OrderCommandSchema = Schema.Struct({
   command: Schema.Union([
+    ChangeStorefrontPaymentCommandSchema,
     Schema.Struct({
       _tag: Schema.Literal("StartStorefrontPayment"),
       clientRequestId: Schema.optionalKey(Schema.String),
@@ -400,6 +409,7 @@ beforeEach(async () => {
     totalVatMinor: 2093,
     updatedAt: "2026-12-17T10:00:00.000Z",
   };
+  paymentChanges = [];
   paymentWrites = 0;
   recordCommands = [];
   ownerReceipt = null;
@@ -409,6 +419,7 @@ beforeEach(async () => {
   comgateStatuses = new Map();
   nextTransId = 0;
   createRefusal = null;
+  ({ POST: changeRoute } = await import("@/app/api/ontos/payments/comgate/change/route"));
   ({ startComgatePayment: startRoute } = await import("@/ontos/comgate-start"));
   ({ handleComgateNotification: notifyRoute } = await import("@/ontos/comgate-notify"));
   const createPayment: typeof createComgatePayment = (config, input) =>
@@ -421,6 +432,9 @@ beforeEach(async () => {
         ? Response.json({ account, state: "authenticated" })
         : new Response(null, { status: 404 }),
     ownerDouble((owner) => {
+      if (owner.owner === "commerce-customer-context") {
+        return Response.json({ account, state: "authenticated" });
+      }
       if (owner.owner === "commerce-market-catalog") {
         const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
         const sellingLegalEntityRef = { resourceId: legalEntityId };
@@ -450,6 +464,39 @@ beforeEach(async () => {
       if (owner.path === "/merchandise/actions/place-storefront-order") {
         const { command } = decodeCommand(owner.query);
         return Match.value(command).pipe(
+          Match.tag("ChangeStorefrontPayment", (change) => {
+            paymentChanges.push(change);
+            if (ownerReceipt !== null) {
+              return ownerReceipt;
+            }
+            const base = { issues: [], lines: [], market: { ...held.market, configured: true } };
+            return change.confirmation === undefined
+              ? Response.json({
+                  entityIds: [],
+                  storefrontOrder: {
+                    ...base,
+                    outcome: "VALID",
+                    paymentAlternatives: [confirmation],
+                  },
+                })
+              : Response.json({
+                  entityIds: [orderId],
+                  storefrontOrder: {
+                    ...base,
+                    orderId,
+                    outcome: "PAYMENT_RECORDED",
+                    payment: {
+                      label: "Dobírka",
+                      method: "CASH_ON_DELIVERY",
+                      priceMinor: 4000,
+                      status: "UNPAID",
+                    },
+                    paymentMinor: 4000,
+                    paymentStatus: "UNPAID",
+                    totalMinor: confirmation.expectedTotalMinor,
+                  },
+                });
+          }),
           Match.tag("StartStorefrontPayment", (startCommand) => startPayment(startCommand)),
           Match.tag("RecordStorefrontPayment", (record) => recordPayment(record)),
           Match.exhaustive,
@@ -482,6 +529,7 @@ beforeEach(async () => {
   network = await serveHttp(async (request) => {
     const url = new URL(request.url);
     if (
+      url.pathname === "/api/ontos/payments/comgate/change" ||
       url.pathname === "/api/ontos/payments/comgate/start" ||
       url.pathname === "/api/ontos/payments/comgate/notify"
     ) {
@@ -491,11 +539,14 @@ beforeEach(async () => {
         method: request.method,
       });
       try {
-        return await context.run(() =>
-          url.pathname.endsWith("/start")
+        return await context.run(() => {
+          if (url.pathname.endsWith("/change")) {
+            return changeRoute(context.request);
+          }
+          return url.pathname.endsWith("/start")
             ? startRoute(context.request, createPayment)
-            : notifyRoute(context.request, readStatus),
-        );
+            : notifyRoute(context.request, readStatus);
+        });
       } finally {
         await context.close();
       }
@@ -934,4 +985,92 @@ describe("Comgate online card payment", () => {
     });
     expect(comgateCreateRequests).toEqual([]);
   });
+});
+
+const changePayment = (fields: {
+  confirmation?: {
+    expectedPaymentPriceMinor: number;
+    expectedTotalMinor: number;
+    paymentMethod: string;
+  };
+  customerAccountId?: string;
+  marketId?: string;
+}) =>
+  ask("/api/ontos/payments/comgate/change", {
+    body: JSON.stringify({ clientRequestId, orderId, ...fields }),
+    headers: {
+      "content-type": "application/json",
+      origin: network.origin,
+      "x-akros-market-locale": "cs",
+    },
+    method: "POST",
+  });
+
+it("previews and confirms a fee on the same guest order without creating a Comgate transaction", async () => {
+  const preview = await changePayment({ customerAccountId: "forged", marketId: "other" });
+  expect(preview.status).toBe(200);
+  expect(await preview.json()).toEqual({ options: [confirmation], orderId });
+  const saved = await changePayment({ confirmation });
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toEqual({ changed: confirmation, orderId });
+  const proof = {
+    _tag: "ChangeStorefrontPayment",
+    clientRequestId,
+    marketId: testMarket.marketId,
+    orderId,
+  };
+  expect(paymentChanges).toEqual([proof, { ...proof, confirmation }]);
+  expect(comgateCreateRequests).toEqual([]);
+  expect(comgateStatusRequests).toEqual([]);
+  expect(recordCommands).toEqual([]);
+});
+
+it("requires a supported choice and matching owner receipt, even on a lost response", async () => {
+  const invalid = await changePayment({
+    confirmation: { ...confirmation, paymentMethod: "ONLINE_GATEWAY" },
+  });
+  expect(invalid.status).toBe(400);
+  expect(paymentChanges).toEqual([]);
+  ownerReceipt = Response.json(refused("PAYMENT_PRICE_CHANGED"));
+  await expect(changePayment({ confirmation })).resolves.toMatchObject({ status: 409 });
+  ownerReceipt = null;
+  await expect(
+    changePayment({ confirmation: { ...confirmation, expectedTotalMinor: 113_000 } }),
+  ).resolves.toMatchObject({ status: 502 });
+  expect(comgateCreateRequests).toEqual([]);
+});
+
+it("never treats an unknown lookup status as permission to try a different method", async () => {
+  await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+  comgateStatuses.set("CG-1", statusOf("CG-1", "UNKNOWN"));
+  await expect(notify(push("CG-1", "FAILED"))).resolves.toMatchObject({ status: 409 });
+  expect(recordCommands.map(({ outcome }) => outcome)).toEqual(["PENDING"]);
+});
+
+it("uses the portal account only, never the customer id supplied by the browser", async () => {
+  const request = (cookie: string) =>
+    ask("/api/ontos/payments/comgate/change", {
+      body: JSON.stringify({ customerAccountId: "foreign", orderId }),
+      headers: {
+        "content-type": "application/json",
+        cookie,
+        origin: network.origin,
+        "x-akros-market-locale": "cs",
+      },
+      method: "POST",
+    });
+  await expect(request("")).resolves.toMatchObject({ status: 404 });
+  expect(paymentChanges).toEqual([]);
+  await expect(request("commerce-portal.session_token=admitted")).resolves.toMatchObject({
+    status: 200,
+  });
+  expect(paymentChanges).toEqual([
+    {
+      _tag: "ChangeStorefrontPayment",
+      customerAccountId: account.id,
+      marketId: testMarket.marketId,
+      orderId,
+    },
+  ]);
+  expect(comgateCreateRequests).toEqual([]);
 });

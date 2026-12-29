@@ -1,9 +1,11 @@
 "use client";
+import { StorefrontPaymentAlternativeSchema } from "@app/merchandise-storefront-contracts/storefront-order";
+import type { StorefrontPaymentAlternative } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Schema } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
-import { useDictionary } from "@/ontos/market-context";
+import { useDictionary, useFormatPrice } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
 import { PAYMENT_SESSION_PARAM } from "./placed-order";
 
@@ -22,7 +24,21 @@ export const GatewayForward = ({ href }: { href: string }) => {
 };
 
 const isStarted = Schema.is(Schema.Struct({ paymentRedirectUrl: Schema.String }));
+const isOffer = Schema.is(
+  Schema.Struct({
+    options: Schema.Array(StorefrontPaymentAlternativeSchema).check(Schema.isMinLength(1)),
+    orderId: Schema.String,
+  }),
+);
+const isChanged = Schema.is(
+  Schema.Struct({ changed: StorefrontPaymentAlternativeSchema, orderId: Schema.String }),
+);
 const isMessage = Schema.is(Schema.Struct({ message: Schema.String }));
+
+const paymentActions = (gateway: string, status: string | undefined) => ({
+  canChange: gateway === "comgate" && (status === "FAILED" || status === "CANCELLED"),
+  pending: gateway === "comgate" && status === "PENDING",
+});
 
 /**
  * An order whose card payment was not completed (left, cancelled or failed on the gateway): says so and opens the
@@ -31,17 +47,76 @@ const isMessage = Schema.is(Schema.Struct({ message: Schema.String }));
 export const OnlinePaymentDue = ({
   clientRequestId,
   gateway = "mock",
+  onChanged,
   orderId,
+  paymentStatus,
 }: {
   /** A guest's proof of the order; a signed-in customer is proven by the session. */
   clientRequestId?: string;
   /** Which online gateway this storefront offers; defaults to the demo gateway for older callers. */
   gateway?: "comgate" | "mock";
+  onChanged?: () => void;
   orderId: string;
+  paymentStatus?: string | undefined;
 }) => {
-  const copy = useDictionary().checkout.placed;
+  const { methods, placed: copy } = useDictionary().checkout;
+  const formatPrice = useFormatPrice();
+  const { canChange, pending } = paymentActions(gateway, paymentStatus);
+  const [options, setOptions] = useState<readonly StorefrontPaymentAlternative[]>([]);
+  const [selected, setSelected] = useState<StorefrontPaymentAlternative>();
+  const [checking, setChecking] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const proof = clientRequestId === undefined ? { orderId } : { clientRequestId, orderId };
   const [opening, setOpening] = useState(false);
+  const busy = opening || checking;
+  const payLabel = pending ? copy.continuePayment : copy.pay;
   const [error, setError] = useState("");
+  const change = async (confirmation?: StorefrontPaymentAlternative) => {
+    setChecking(true);
+    setError("");
+    setSelected(undefined);
+    setOptions([]);
+    try {
+      const response = await fetch("/api/ontos/payments/comgate/change", {
+        body: JSON.stringify({ ...proof, confirmation }),
+        cache: "no-store",
+        headers: { "content-type": "application/json", ...marketRequestHeaders() },
+        method: "POST",
+      });
+      const receipt: unknown = await response.json();
+      setChecking(false);
+      if (
+        response.ok &&
+        confirmation === undefined &&
+        isOffer(receipt) &&
+        receipt.orderId === orderId
+      ) {
+        setOptions(receipt.options);
+        return;
+      }
+      if (
+        response.ok &&
+        confirmation !== undefined &&
+        isChanged(receipt) &&
+        receipt.orderId === orderId &&
+        receipt.changed.paymentMethod === confirmation.paymentMethod &&
+        receipt.changed.expectedPaymentPriceMinor === confirmation.expectedPaymentPriceMinor &&
+        receipt.changed.expectedTotalMinor === confirmation.expectedTotalMinor
+      ) {
+        setChanged(true);
+        if (onChanged === undefined) {
+          window.location.reload();
+        } else {
+          onChanged();
+        }
+        return;
+      }
+      setError(!response.ok && isMessage(receipt) ? receipt.message : copy.changeUnavailable);
+    } catch {
+      setChecking(false);
+      setError(copy.changeUnavailable);
+    }
+  };
   const pay = async () => {
     setOpening(true);
     setError("");
@@ -51,9 +126,7 @@ export const OnlinePaymentDue = ({
           ? "/api/ontos/payments/comgate/start"
           : "/api/ontos/payments/mock/start",
         {
-          body: JSON.stringify(
-            clientRequestId === undefined ? { orderId } : { clientRequestId, orderId },
-          ),
+          body: JSON.stringify(proof),
           cache: "no-store",
           headers: { "content-type": "application/json", ...marketRequestHeaders() },
           method: "POST",
@@ -76,6 +149,9 @@ export const OnlinePaymentDue = ({
     }
     setOpening(false);
   };
+  if (changed) {
+    return <output>{copy.paymentChanged}</output>;
+  }
   return (
     <section
       aria-labelledby="payment-due-title"
@@ -85,9 +161,9 @@ export const OnlinePaymentDue = ({
       <h2 className="font-bold" id="payment-due-title">
         {copy.paymentDueTitle}
       </h2>
-      <p>{copy.paymentDueText}</p>
+      <p>{pending ? copy.waitingForPayment : copy.paymentDueText}</p>
       <Button
-        disabled={opening}
+        disabled={busy}
         onClick={() => {
           void pay();
         }}
@@ -96,8 +172,57 @@ export const OnlinePaymentDue = ({
         type="button"
         uppercase
       >
-        {opening ? copy.paying : copy.pay}
+        {opening ? copy.paying : payLabel}
       </Button>
+      {canChange && options.length === 0 && (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            void change();
+          }}
+          size="sm"
+          type="button"
+        >
+          {checking ? copy.checkingPayment : copy.changePayment}
+        </Button>
+      )}
+      {canChange && options.length > 0 && (
+        <fieldset className="grid gap-3" disabled={busy}>
+          <legend className="mb-2 font-bold">{copy.changePayment}</legend>
+          {options.map((option) => (
+            <label className="flex items-start gap-2" key={option.paymentMethod}>
+              <input
+                checked={selected === option}
+                name="alternative-payment"
+                onChange={() => setSelected(option)}
+                type="radio"
+              />
+              <span>
+                {methods.payment[option.paymentMethod]}
+                <span className="block text-sm">
+                  {copy.changeFee}: {formatPrice(option.expectedPaymentPriceMinor)}
+                </span>
+                <strong className="block">
+                  {copy.changeTotal}: {formatPrice(option.expectedTotalMinor)}
+                </strong>
+              </span>
+            </label>
+          ))}
+          <Button
+            disabled={selected === undefined || busy}
+            onClick={() => {
+              if (selected !== undefined) {
+                void change(selected);
+              }
+            }}
+            severity="primary"
+            size="sm"
+            type="button"
+          >
+            {checking ? copy.checkingPayment : copy.confirmPaymentChange}
+          </Button>
+        </fieldset>
+      )}
       {error !== "" && (
         <StatusText role="alert" size="sm" status="error">
           {error}

@@ -4,13 +4,15 @@ import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useBrand } from "@/brand/brand-context";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
-import type { CheckoutDraft } from "@/features/checkout/checkout-state";
+import type { CheckoutDraft, CheckoutTotals } from "@/features/checkout/checkout-state";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Link } from "@techsio/ui-kit/atoms/link";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { useCart } from "@/features/cart/cart-provider";
 import { useCheckout } from "./checkout-provider";
+import type { CheckoutTerms } from "./checkout-provider";
+import { formatShippingEstimate } from "./checkout-format";
 import { CartItemsTable } from "./cart-items-table";
 import { methodName } from "./method-name";
 import { AddressText, PickupLocations } from "./address-fields";
@@ -43,7 +45,8 @@ const ReviewPaymentFee = ({ priceMinor, shown }: { priceMinor: number; shown: bo
 /** The new shipping price and payment fee, each next to the one the shopper accepted; the order waits for acceptance. */
 const TermsChange = () => {
   const money = useMoney();
-  const { checkout } = useDictionary();
+  const dictionary = useDictionary();
+  const { checkout } = dictionary;
   const copy = checkout.review;
   const { acceptTerms, termsChange } = useCheckout();
   if (termsChange === null) {
@@ -52,11 +55,16 @@ const TermsChange = () => {
   const { from, to } = termsChange;
   const price = (minor: number) =>
     minor === 0 ? checkout.delivery.free : formatPrice(minor, money);
+  const shipping = (terms: CheckoutTerms) =>
+    terms.shippingFromMinor === undefined
+      ? price(terms.shippingMinor)
+      : formatShippingEstimate(terms.shippingFromMinor, money, dictionary);
   return (
     <div className="grid gap-3" data-sf-checkout-terms-change role="alert">
       <p className="font-bold">{copy.termsTitle}</p>
-      {from.shippingMinor !== to.shippingMinor && (
-        <p>{copy.termsShipping(price(from.shippingMinor), price(to.shippingMinor))}</p>
+      {(from.shippingMinor !== to.shippingMinor ||
+        from.shippingFromMinor !== to.shippingFromMinor) && (
+        <p>{copy.termsShipping(shipping(from), shipping(to))}</p>
       )}
       {from.paymentMinor !== to.paymentMinor && (
         <p>{copy.termsPayment(price(from.paymentMinor), price(to.paymentMinor))}</p>
@@ -121,6 +129,27 @@ const ontosNoteOf = (
 
 const shownAmount = (shown: boolean, minor: number | null, money: MoneyFormat) =>
   shown && minor !== null ? formatPrice(minor, money) : "—";
+
+const ReviewShippingPrice = ({ shown, totals }: { shown: boolean; totals: CheckoutTotals }) => {
+  const money = useMoney();
+  const dictionary = useDictionary();
+  const copy = dictionary.checkout.delivery;
+  if (totals.shippingFromMinor !== undefined) {
+    return (
+      <dd className="grid gap-2" data-sf-toptrans-estimate>
+        <span className="whitespace-nowrap">
+          {formatShippingEstimate(totals.shippingFromMinor, money, dictionary)}
+        </span>
+        <span className="text-sm">{copy.estimateNote}</span>
+      </dd>
+    );
+  }
+  return (
+    <dd className="whitespace-nowrap">
+      {shown && totals.shipping === 0 ? copy.free : shownAmount(shown, totals.shipping, money)}
+    </dd>
+  );
+};
 
 /** The pickup stores replace the customer's delivery address; a carrier keeps the delivery address. */
 const ReviewDestination = ({ draft, pickup }: { draft: CheckoutDraft; pickup: boolean }) => {
@@ -232,6 +261,7 @@ export const ReviewStep = () => {
   const sendingRef = useRef(false);
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { totals } = server;
+  const { shippingFromMinor } = totals;
   const quote = useCartQuote();
   // The order needs the owner's quote of exactly this cart; the last confirmed amounts stay shown while it updates.
   const verified = server.status === "ready";
@@ -239,12 +269,6 @@ export const ReviewStep = () => {
   const delivery = getDelivery(draft, methods);
   const pickup = isPickupDelivery(delivery?.id);
   const payment = getPayment(draft, paymentMethods);
-  const shippingPrice = () => {
-    if (!shown || totals.shipping === null) {
-      return "—";
-    }
-    return totals.shipping === 0 ? checkout.delivery.free : formatPrice(totals.shipping, money);
-  };
   const netPrice = () => {
     if (!shown) {
       return "—";
@@ -281,7 +305,7 @@ export const ReviewStep = () => {
         sendingRef.current = true;
         setSending(true);
         void submitReview(
-          // The total the recap shows is the owner's; the order is refused at any other (TOTAL_CHANGED).
+          // Guard the quoted amount (goods alone while freight is provisional); the estimate is not a charge.
           async () => await completeOrder(quote?.receive, totals.total ?? undefined),
           (orderId, redirectUrl) => router.push(storeHref(placedOrderHref(orderId, redirectUrl))),
           () => {
@@ -320,7 +344,7 @@ export const ReviewStep = () => {
                 {copy.changeDelivery}
               </Link>
             </dt>
-            <dd className="whitespace-nowrap">{shippingPrice()}</dd>
+            <ReviewShippingPrice shown={shown} totals={totals} />
           </div>
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
@@ -340,7 +364,9 @@ export const ReviewStep = () => {
             <dd>{vatAmount()}</dd>
           </div>
           <div className="sf-checkout-review-detail flex-wrap">
-            <dt>{copy.totalWithVat}</dt>
+            <dt>
+              {shippingFromMinor === undefined ? copy.totalWithVat : checkout.summary.goodsWithVat}
+            </dt>
             <dd
               aria-live="polite"
               className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-body-size) font-extrabold"

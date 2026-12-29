@@ -527,9 +527,9 @@ four owner attempts for each facts, grouping or stock page and the nine attempts
 ## Amendment, 29 December 2026: AKROS checkout on the demo branch
 
 **Scope.** The AKROS acceptance criteria for pricing, delivery and payment (§§9, 15–19) require the following
-optional fields on the existing demo Merchandise and Orders operations. This is a demo-branch contract, not a
-change to the main branch's published interface or authorization to switch a live shop. No route, required
-field, status, header or error code changes.
+extensions to the existing demo Merchandise and Orders operations. This is a demo-branch contract, not a
+change to the main branch's published interface or authorization to switch a live shop. No route, status,
+header or error code changes. Existing request shapes remain valid.
 
 - The `records` and `customer-orders` answers, including their currency-aware versions, can carry the offered
   `parcelTariffs` and `pickupBranches`. An order can retain a `pickupBranch`, a shipment `requiresReview`
@@ -540,6 +540,18 @@ field, status, header or error code changes.
 - A `storefrontPaymentOrder` lookup on either `records` operation can identify the transaction by `providerRef`
   as well as the order number. A previous attempt must belong to that order and match its currency and amount.
   The private attempt history is not part of the answer. A lookup never confirms payment.
+- Cart saves and order requests accept up to 200 lines, so imported carts can be requoted and placed intact.
+  A tariff's `weightLimitScope` distinguishes a shipment from a parcel; a parcel limit needs packing evidence.
+- A TOPTRANS `fromMinor` is an estimate, not a charge. The order result carries `shippingFromMinor` with
+  `shippingPriceMinor` zero. Placement must acknowledge the estimate (`expectedShippingFromMinor`) and
+  the quoted shipping and payment charges. A pending order shows goods only; `toptrans` on the status
+  answer distinguishes that subtotal from a final total once the agreed freight is booked.
+- The existing order operations accept `ChangeStorefrontPayment` after a registered failed or cancelled
+  Comgate attempt. The original guest proof or the proven customer account is required in the same market.
+  With no `confirmation`, the owner quotes `paymentAlternatives` without writing. Confirmation repeats the
+  method, fee and total; the owner checks the order again before booking. A verified late card settlement
+  before handoff replaces the unpaid COD and removes only its booked fee. After handoff or cancellation
+  the owner records the receipt for accounting without changing the sale or initiating a refund.
 
 ## Amendment, 29 December 2026: the Cart Voucher on the demo branch
 

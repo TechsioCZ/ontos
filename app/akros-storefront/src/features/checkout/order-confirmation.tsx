@@ -27,7 +27,12 @@ export const OrderConfirmation = ({
         <p className="mt-4">{copy.accountText}</p>
       </header>
       {cardGateway && isOnlinePaymentDue(order) && (
-        <OnlinePaymentDue gateway={paymentGateway} orderId={order.id} />
+        <OnlinePaymentDue
+          gateway={paymentGateway}
+          key={`${order.id}:${order.payment?.status}`}
+          orderId={order.id}
+          paymentStatus={order.payment?.status}
+        />
       )}
       {email !== undefined && email !== "" && (
         <OrderEmailStatus email={email} orderNumber={order.number} />

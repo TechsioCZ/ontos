@@ -1,5 +1,6 @@
 import { requireCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
+import type { Dictionary } from "@/i18n";
 
 /** Match the design's whole-unit prices while keeping non-zero minor units and allowing line wraps. */
 export const formatCheckoutPrice = (priceMinor: number, money: MoneyFormat) => {
@@ -19,6 +20,9 @@ export const formatCheckoutPrice = (priceMinor: number, money: MoneyFormat) => {
     .join("")
     .replaceAll(/[\u00A0\u202F]/gu, " ");
 };
+
+export const formatShippingEstimate = (fromMinor: number, money: MoneyFormat, t: Dictionary) =>
+  `${t.product.from} ${formatCheckoutPrice(fromMinor, money)}`;
 
 /** The country's name in the market language (`SK` → „Slovensko“ in `cs-CZ`). */
 export const formatCountry = (code: string, locale: string) =>

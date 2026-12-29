@@ -4,9 +4,9 @@ import StoreLink from "@/components/store-link";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { AccountHeading, AccountPanel } from "./account-content";
 import type { CustomerAccount } from "@/ontos/account";
-import { formatPrice } from "@/lib/format";
+import { OrderAmount } from "./account-order-amount";
 import { useDictionary, useMarket } from "@/ontos/market-context";
-import { orderHref, orderMoney } from "@/ontos/order-model";
+import { orderHref } from "@/ontos/order-model";
 import type { CustomerOrder } from "@/ontos/order-model";
 
 /**
@@ -83,13 +83,8 @@ export const AccountOverview = ({
                     {latest.lines.length.toLocaleString(locale)}
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-(length:--dimension-16) text-(--sf-account-muted)">
-                    {overview.total}
-                  </dt>
-                  <dd className="mt-(--dimension-8) font-bold tabular-nums">
-                    {formatPrice(latest.totalMinor, orderMoney(latest))}
-                  </dd>
+                <div className="[&>dt]:text-(length:--dimension-16) [&>dt]:text-(--sf-account-muted) [&>dd]:mt-(--dimension-8)">
+                  <OrderAmount label={overview.total} order={latest} />
                 </div>
               </dl>
               <div className="mt-(--dimension-32) flex flex-wrap gap-(--dimension-16)">

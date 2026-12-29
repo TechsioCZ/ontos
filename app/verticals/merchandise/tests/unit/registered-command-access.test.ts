@@ -509,5 +509,23 @@ it.effect('the AKROS storefront key opens a payment through the storefront order
       .pipe(Effect.flip);
     expect(Predicate.isTagged(staff, 'MerchandisePermissionDenied')).toBe(true);
     expect(applied).toEqual(['StartStorefrontPayment']);
+    const change = { ...startPayment, _tag: 'ChangeStorefrontPayment' } as const;
+    const payload = { command: change, expectedRevision: 0 };
+    yield* harness.runtime.runAction({
+      payload,
+      principal: akrosStorefrontKey,
+      registration: placeStorefrontOrderAction,
+      transport: { correlationId: 'change-payment', idempotencyKey: 'sf-pay-change-1' },
+    });
+    const denied = yield* harness.runtime
+      .runAction({
+        payload,
+        principal,
+        registration: placeStorefrontOrderAction,
+        transport: { correlationId: 'change-payment-staff', idempotencyKey: 'sf-pay-change-2' },
+      })
+      .pipe(Effect.flip);
+    expect(Predicate.isTagged(denied, 'MerchandisePermissionDenied')).toBe(true);
+    expect(applied).toEqual(['StartStorefrontPayment', 'ChangeStorefrontPayment']);
   }).pipe(Effect.provide(unusedRuntimeDependencies)),
 );

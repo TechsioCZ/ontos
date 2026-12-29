@@ -117,7 +117,13 @@ it.effect('Symmy import reports conflict until the same AKROS order is paid on a
       );
     const pending = yield* record(state, 'CG-first', 'PENDING');
     const failed = yield* record(pending.state, 'CG-first', 'FAILED');
-    const retry = yield* apply(failed.state, { _tag: 'StartStorefrontPayment', clientRequestId, orderId }, 'retry');
+    const guest = yield* apply(failed.state, { _tag: 'StartStorefrontPayment', clientRequestId, orderId }, 'guest');
+    expect(guest.storefrontOrder?.issues).toMatchObject([{ code: 'NOT_FOUND' }]);
+    const retry = yield* apply(
+      failed.state,
+      { _tag: 'StartStorefrontPayment', customerAccountId: 'test-account', orderId },
+      'retry',
+    );
     expect(retry.storefrontOrder?.outcome).toBe('PAYMENT_STARTED');
     const next = yield* record(retry.state, 'CG-second', 'PENDING');
 

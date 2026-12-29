@@ -8,7 +8,7 @@ import { DateTime } from 'effect';
 import type { ReactNode } from 'react';
 import type { Order } from '../../../../../shared/apis/records.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
-import { orderCustomerName } from './order-eshop.ts';
+import { orderCustomerName, pendingFreight } from './order-eshop.ts';
 
 const key = (path: string) => `merchandise.pages.orders.detail.${path}`;
 
@@ -27,12 +27,14 @@ const sameAddress = (left: OrderAddress, right: OrderAddress): boolean =>
   addressLine(right).replaceAll(/\s+/gu, ' ').toLowerCase();
 
 /** The shipping method with its gross price; seeded pickup orders of an imported catalog name the company's own point. */
-const shippingLine = (order: Order, pickupBrand: string | undefined): string | undefined =>
-  order.shipping === undefined
-    ? undefined
-    : `${pickupBrand === undefined ? order.shipping.label : order.shipping.label.replace('Kavárna Doma, Brno', pickupBrand)} · ${formatMoney(order.shipping.priceMinor, orderCurrency(order))}`;
-
-const needsParcelReview = (order: Order) => order.shipping?.requiresReview === true;
+const shippingLine = (order: Order, pickupBrand: string | undefined): string | undefined => {
+  const { shipping } = order;
+  if (shipping === undefined) {
+    return undefined;
+  }
+  const label = pickupBrand === undefined ? shipping.label : shipping.label.replace('Kavárna Doma, Brno', pickupBrand);
+  return `${label} · ${pendingFreight(order) ?? formatMoney(shipping.priceMinor, orderCurrency(order))}`;
+};
 
 const PartyBlock = ({
   badge,
@@ -62,6 +64,13 @@ const PartyBlock = ({
     </dl>
   </section>
 );
+
+const parcelWarning = (order: Order, details: string) => {
+  if (order.shipping?.requiresReview !== true) {
+    return '';
+  }
+  return order.shipping.method === 'TOPTRANS' ? 'Ověřte rozměry a hmotnost zásilky před předáním dopravci.' : details;
+};
 
 /**
  * Billing (the customer, company, IČO, DIČ, address, e-mail and phone) and delivery (the recipient, phone, address and
@@ -129,7 +138,7 @@ export const OrderParties = ({
               { label: t('merchandise.ui.shipping'), value: shipping },
               {
                 label: t(key('parcelReview')),
-                value: needsParcelReview(order) ? t(key('parcelReviewDetails')) : undefined,
+                value: parcelWarning(order, t(key('parcelReviewDetails'))),
               },
             ]}
             title={t(key('delivery'))}

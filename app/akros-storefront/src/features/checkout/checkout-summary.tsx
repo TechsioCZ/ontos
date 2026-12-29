@@ -2,7 +2,7 @@
 import { useCart } from "@/features/cart/cart-provider";
 import { useCheckout } from "./checkout-provider";
 import { getCheckoutTotals } from "@/features/checkout/checkout-state";
-import { formatCheckoutPrice } from "./checkout-format";
+import { formatCheckoutPrice, formatShippingEstimate } from "./checkout-format";
 import { showsAmounts, useServerTotals } from "./server-totals";
 import { useMoney, useDictionary } from "@/ontos/market-context";
 
@@ -13,6 +13,7 @@ export const CheckoutSummary = () => {
   const { draft, methods, paymentMethods } = useCheckout();
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { status, totals } = server;
+  const { shippingFromMinor } = totals;
   const amount = (minor: number | null) =>
     showsAmounts(status) && minor !== null ? formatCheckoutPrice(minor, money) : "—";
   return (
@@ -32,17 +33,25 @@ export const CheckoutSummary = () => {
         className={`grid gap-(--dimension-24) text-(length:--dimension-16) font-medium transition-opacity ${status === "updating" ? "opacity-60" : ""}`}
       >
         <div className="grid gap-1 border-b border-(--color-border-primary) pb-4">
-          <div className="grid grid-cols-2 gap-3">
-            <dt>{cs.checkout.summary.goods}</dt>
-            <dd className="text-right">{amount(totals.subtotal)}</dd>
-          </div>
+          {shippingFromMinor === undefined && (
+            <div className="grid grid-cols-2 gap-3">
+              <dt>{cs.checkout.summary.goods}</dt>
+              <dd className="text-right">{amount(totals.subtotal)}</dd>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <dt>{cs.checkout.summary.delivery}</dt>
-            <dd className="text-right">
-              {totals.shipping === null
-                ? cs.checkout.summary.toBeChosen
-                : amount(totals.shipping + totals.payment)}
-            </dd>
+            {shippingFromMinor === undefined ? (
+              <dd className="text-right">
+                {totals.shipping === null
+                  ? cs.checkout.summary.toBeChosen
+                  : amount(totals.shipping + totals.payment)}
+              </dd>
+            ) : (
+              <dd className="text-right" data-sf-toptrans-estimate>
+                {formatShippingEstimate(shippingFromMinor, money, cs)}
+              </dd>
+            )}
           </div>
         </div>
         <div className="grid gap-1 border-b border-(--color-border-primary) pb-4">
@@ -56,7 +65,11 @@ export const CheckoutSummary = () => {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <dt className="text-(length:--dimension-20)">{cs.checkout.summary.totalWithVat}</dt>
+          <dt className="text-(length:--dimension-20)">
+            {shippingFromMinor === undefined
+              ? cs.checkout.summary.totalWithVat
+              : cs.checkout.summary.goodsWithVat}
+          </dt>
           <dd
             aria-live="polite"
             className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-total-size) leading-(--sf-checkout-heading-leading) font-extrabold"
@@ -65,6 +78,9 @@ export const CheckoutSummary = () => {
           </dd>
         </div>
       </dl>
+      {shippingFromMinor !== undefined && (
+        <p className="mt-3 text-sm">{cs.checkout.delivery.estimateNote}</p>
+      )}
       <p className="mt-3 min-h-[2lh] text-xs text-(--color-fg-secondary)">
         {server.note === "" ? cs.checkout.summary.vatByOntos : server.note}
       </p>

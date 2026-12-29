@@ -1,11 +1,13 @@
 // E-shop order presentation helpers: customer names for guest orders, workflow steps, history wording.
 import type { Order } from '../../../../../shared/apis/records.ts';
+import { formatMoney } from '@app/admin-ui';
 import type {
   OrderHistoryEntry,
   OrderHistoryKind,
   OrderStatus,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  orderCurrency,
   OrderErpImportedSchema,
   paymentFitsShipping,
   shippingMethods,
@@ -24,6 +26,12 @@ export const orderCustomerName = (order: Order, customers: CustomerDirectory): s
   order.contact?.name ?? customers.nameOf(order.partyId);
 
 export const isStorefrontOrder = (order: Order): boolean => order.channel === 'STOREFRONT';
+
+/** An indicative gross is not a booked charge, even when the order exceeds a free-shipping threshold. */
+export const pendingFreight = (order: Pick<Order, 'market' | 'shipping'>): string | undefined =>
+  order.shipping?.fromMinor === undefined
+    ? undefined
+    : `od ${formatMoney(order.shipping.fromMinor, orderCurrency(order))}`;
 
 /**
  * Lines, prices, shipping and address can change until the staff-recorded carrier hand-over, and only while the ERP
