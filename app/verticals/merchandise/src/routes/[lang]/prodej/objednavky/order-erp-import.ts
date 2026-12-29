@@ -1,3 +1,4 @@
+import { paymentAllowsErpExport } from '../../../../../shared/domain/erp-export-payment.ts';
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../../../../shared/domain/erp-import-overdue.ts';
 import { DateTime, Duration, Schema } from 'effect';
 import { OrderErpRejectedSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -18,8 +19,14 @@ export const erpReportingOf = (records: Pick<OrderTotals, 'erpReportedOrderCount
  * Before the integrator reports at all, OntOS knows nothing either way. A cancelled order is never exported. The
  * server's WAITING filter reads the same rule.
  */
-export const orderWaitsForErp = (order: Pick<Order, 'erpImport' | 'status'>, erpReporting: boolean): boolean =>
-  erpReporting && order.erpImport === undefined && order.status !== 'CANCELLED';
+export const orderWaitsForErp = (
+  order: Pick<Order, 'erpImport' | 'payment' | 'status'>,
+  erpReporting: boolean,
+): boolean =>
+  erpReporting &&
+  order.erpImport === undefined &&
+  order.status !== 'CANCELLED' &&
+  paymentAllowsErpExport(order.payment);
 
 /** The lines the ERP refused in its last report; none unless that report was a refusal that named lines. */
 export const refusedLinesOf = (order: Pick<Order, 'erpImport'>): readonly ErpImportRejectedLine[] =>
@@ -31,13 +38,18 @@ export const refusalOfSku = (
   sku: string | undefined,
 ): ErpImportRejectedLine | undefined => (sku === undefined ? undefined : refused.find((line) => line.sku === sku));
 
-/** How long a waiting order has waited for the ERP since it was placed; never negative. */
-export const erpWaitAge = (order: Pick<Order, 'createdAt'>, now: DateTime.Utc): Duration.Duration =>
-  Duration.millis(Math.max(0, DateTime.toEpochMillis(now) - DateTime.toEpochMillis(order.createdAt)));
+type ErpWaitClock = Pick<Order, 'createdAt' | 'payment'>;
+
+export const erpWaitSince = (order: ErpWaitClock): DateTime.Utc =>
+  order.payment?.method === 'ONLINE_GATEWAY' ? (order.payment.updatedAt ?? order.createdAt) : order.createdAt;
+
+/** A card order starts waiting only at payment confirmation. */
+export const erpWaitAge = (order: ErpWaitClock, now: DateTime.Utc): Duration.Duration =>
+  Duration.millis(Math.max(0, DateTime.toEpochMillis(now) - DateTime.toEpochMillis(erpWaitSince(order))));
 
 /** A waiting order is overdue once it has waited longer than the integrator's pulls should take. */
 export const orderErpOverdue = (
-  order: Pick<Order, 'createdAt' | 'erpImport' | 'status'>,
+  order: Pick<Order, 'createdAt' | 'erpImport' | 'payment' | 'status'>,
   erpReporting: boolean,
   now: DateTime.Utc,
 ): boolean =>

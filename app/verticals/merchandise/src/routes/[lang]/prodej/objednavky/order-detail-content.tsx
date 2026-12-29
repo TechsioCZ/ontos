@@ -46,6 +46,7 @@ import { ErpDocumentDownload } from './erp-document-download.tsx';
 import {
   erpWaitAge,
   erpWaitAgeText,
+  erpWaitSince,
   orderErpOverdue,
   orderWaitsForErp,
   refusalOfSku,
@@ -436,7 +437,7 @@ const paymentValue = (order: Order, t: Translate) => {
 const erpWaitingValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) => {
   const values = {
     age: erpWaitAgeText(erpWaitAge(order, now)),
-    waitingSince: formatInstant(order.createdAt),
+    waitingSince: formatInstant(erpWaitSince(order)),
   };
   return orderErpOverdue(order, erpReporting, now) ? (
     <StatusText showIcon status="error">

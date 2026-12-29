@@ -10,6 +10,7 @@ import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/on
 import { localizeHref } from "@/ontos/market-locale";
 import { startOnlinePayment } from "@/ontos/mock-payment";
 import type { PaymentRefusal, PaymentStartProof } from "@/ontos/mock-payment";
+import type { OnlinePaymentOrder } from "@/ontos/order-model";
 import { recordStorefrontPayment } from "@/ontos/payment-order";
 import { storefrontRuntime } from "@/ontos/runtime";
 
@@ -36,6 +37,32 @@ const refusalAnswers = {
   PaymentRefusal,
   { message: "notFound" | "notPayable" | "paid" | "unavailable"; status: number }
 >;
+
+const payableStatus = Schema.is(Schema.Literals(["UNPAID", "FAILED", "CANCELLED", "PENDING"]));
+
+/** A partially stored pending attempt is not evidence that creating another charge is safe. */
+const comgateAttempt = ({ orderId, payment, status }: OnlinePaymentOrder, requested: string) => {
+  if (
+    orderId !== requested ||
+    status === "CANCELLED" ||
+    payment?.method !== "ONLINE_GATEWAY" ||
+    !payableStatus(payment.status) ||
+    (payment.provider !== undefined && payment.provider !== "COMGATE")
+  ) {
+    return { kind: "refused" } as const;
+  }
+  if (
+    payment.status !== "PENDING" ||
+    (payment.provider === undefined && payment.providerRef === undefined)
+  ) {
+    return { kind: "create" } as const;
+  }
+  return payment.provider === "COMGATE" &&
+    payment.providerRef !== undefined &&
+    TRANS_ID.test(payment.providerRef)
+    ? ({ kind: "resume", transId: payment.providerRef } as const)
+    : ({ kind: "refused" } as const);
+};
 
 /**
  * Starts a Comgate card payment for one placed online-gateway order: proves the order to the owner with
@@ -98,25 +125,18 @@ export const startComgatePayment = async (
       );
     }
     const { order } = started;
-    if (
-      order.payment?.method !== "ONLINE_GATEWAY" ||
-      order.payment.provider === "MOCK_HOSTED" ||
-      !isComgateCurrency(order.currency)
-    ) {
+    const attempt = comgateAttempt(order, input.orderId);
+    if (attempt.kind === "refused" || !isComgateCurrency(order.currency)) {
       return Response.json(
         { message: t.server.payment.notPayable },
         { headers: responseHeaders, status: 409 },
       );
     }
-    if (
-      order.payment.status === "PENDING" &&
-      order.payment.providerRef !== undefined &&
-      TRANS_ID.test(order.payment.providerRef)
-    ) {
+    if (attempt.kind === "resume") {
       // A previous press created the payment and its answer was lost: resume it, never create a second one.
       return Response.json(
         {
-          paymentRedirectUrl: `${COMGATE_EMERGENCY_REDIRECT}/${encodeURIComponent(order.payment.providerRef)}`,
+          paymentRedirectUrl: `${COMGATE_EMERGENCY_REDIRECT}/${encodeURIComponent(attempt.transId)}`,
         },
         { headers: responseHeaders },
       );

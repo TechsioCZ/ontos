@@ -27,6 +27,8 @@ export const OrderErpConflictCodeSchema = Schema.Literals([
   'order_erp_payment_missing',
   /** A payment on a card order: the payment gateway owns it. */
   'order_erp_payment_card',
+  /** An import decision before Comgate confirmed the online payment. */
+  'order_erp_payment_unconfirmed',
   /** A payment that would make a cancelled order paid. */
   'order_erp_payment_cancelled_order',
   /** The payment's currency differs from the order's. */

@@ -54,8 +54,14 @@ export interface RemoteCategorySuggestion {
   /** Parent names, e.g. "Nerezový spojovací materiál › Šrouby". */
   trail: string;
 }
+export interface RemoteContentSuggestion {
+  kind: "article" | "page";
+  name: string;
+  path: string;
+}
 export interface RemoteSearchResponse {
   categories?: RemoteCategorySuggestion[];
+  content?: RemoteContentSuggestion[];
   items: RemoteSearchSuggestion[];
   /**
    * A part (the shop catalogue page, the category tree or the ERP snapshot) was not read within the search's wait:

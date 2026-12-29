@@ -772,7 +772,7 @@ const variantSearchState = decodeState({
         searchVariant('enabled', Option.some(true)),
         searchVariant('legacy'),
         searchVariant('disabled', Option.some(false)),
-        // Active informational text remains searchable; activity is not a new price/identity requirement.
+        // Informational text alone cannot identify a priced variant.
         { attributes: 'informational-legacy', name: 'Informational' },
       ],
     },
@@ -811,7 +811,7 @@ it.live('search excludes inactive-only variant SKU, name, attributes and paramet
 );
 
 it.live(
-  'search treats explicit active and unset variants alike without changing informational or product matches',
+  'search treats explicit active and unset variants alike while excluding informational leaves and retaining product matches',
   () =>
     withMerchandise(variantSearchState, (fixture) =>
       Effect.gen(function* activeAndUnsetVariantSearch() {
@@ -831,7 +831,7 @@ it.live(
             }
           }
         }
-        expect(yield* idsOf(fixture, { q: 'informational-legacy' })).toEqual(['p1']);
+        expect(yield* idsOf(fixture, { q: 'informational-legacy' })).toEqual([]);
         expect(yield* idsOf(fixture, { q: 'nerez a2' })).toEqual(['p1']);
         expect(yield* idsOf(fixture, { q: 'p1' })).toEqual(['p1']);
         const page = yield* catalogPage(fixture, { fields: 'card', q: 'SKU-legacy' });
@@ -2202,6 +2202,44 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
 
 // ------------------------------------------------------------------------------------------------ current search inclusion and compact leaf evidence
 
+it.live('counts only families with a single eligible leaf covering all remaining technical words before paging', () => {
+  const state = decodeState({
+    ...catalogInput,
+    products: ['split', 'together'].map((id) => ({
+      ...catalogInput.products[0],
+      description: 'DIN 7997',
+      id,
+      localized: { en: { name: 'Screw' } },
+      name: id,
+      sku: id,
+      variants: [
+        {
+          ...searchVariant(`${id}-size`),
+          attributes: id === 'split' ? 'A4' : 'A2',
+          description: 'ISO 123',
+          localized: { sk: { name: 'Skrutka' } },
+          name: '5 × 10',
+          parameters: [{ label: 'Norma', unit: '', value: 'ČSN 456' }],
+        },
+        { ...searchVariant(`${id}-other`), attributes: 'A2', name: '5 × 20' },
+      ],
+    })),
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* technicalSearchPage() {
+      for (const size of ['5x10', '5 × 10', '5 x 10', '5×10']) {
+        const q = `screw DIN7997 ${size} A2 skrutka iso123 csn456`;
+        const page = yield* catalogPage(fixture, { fields: 'card', pageSize: 1, q });
+        expect([page.total, staffProductIds(page)]).toEqual([1, ['together']]);
+        expect(page.products[0]?.searchMatch).toMatchObject({
+          kind: 'single',
+          variant: { id: 'variant-together-size' },
+        });
+      }
+    }),
+  );
+});
+
 const attributionState = decodeState({
   ...catalogInput,
   products: [
@@ -2228,35 +2266,36 @@ const attributionState = decodeState({
   ],
 });
 
-it.live(
-  'keeps substring leaf attribution separate from all-word inclusion, exact SKU priority and duplicate SKU multiplicity',
-  () =>
-    withMerchandise(attributionState, (fixture) =>
-      Effect.gen(function* compactAttribution() {
-        const exact = yield* catalogPage(fixture, { fields: 'card', q: 'EXACT' });
-        expect(exact.products[0]?.searchMatch).toMatchObject({
-          kind: 'single',
-          variant: { id: 'variant-exact', sku: 'EXACT' },
-        });
-        const duplicate = yield* catalogPage(fixture, { fields: 'card', q: 'DUP' });
-        expect(duplicate.products[0]?.searchMatch).toEqual({ count: 2, kind: 'multiple' });
-        const multiple = yield* catalogPage(fixture, { fields: 'card', q: 'needle' });
-        expect(multiple.products[0]?.searchMatch).toEqual({ count: 2, kind: 'multiple' });
-        expect((yield* catalogPage(fixture, { fields: 'card', q: 'Family' })).products[0]?.searchMatch).toEqual({
-          kind: 'product',
-        });
-        for (const q of ['Family EXACT', 'needle M8', 'info-only']) {
-          const page = yield* catalogPage(fixture, { fields: 'card', q });
-          expect(page.total).toBe(1);
-          expect(page.products[0]?.searchMatch).toEqual({ kind: 'unattributed' });
-        }
-        expect((yield* catalogPage(fixture, { fields: 'card', q: 'FREE' })).products[0]?.searchMatch).toMatchObject({
-          kind: 'single',
-          variant: { grossPriceMinor: 0, id: 'variant-zero', priceMinor: 0 },
-        });
-        expect((yield* catalogPage(fixture, { fields: 'card', q: '  ' })).products[0]?.searchMatch).toBeUndefined();
-      }),
-    ),
+it.live('attributes all words to one leaf while preserving exact SKU priority and duplicate SKU multiplicity', () =>
+  withMerchandise(attributionState, (fixture) =>
+    Effect.gen(function* compactAttribution() {
+      const exact = yield* catalogPage(fixture, { fields: 'card', q: 'EXACT' });
+      expect(exact.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: { id: 'variant-exact', sku: 'EXACT' },
+      });
+      const duplicate = yield* catalogPage(fixture, { fields: 'card', q: 'DUP' });
+      expect(duplicate.products[0]?.searchMatch).toEqual({ count: 2, kind: 'multiple' });
+      const multiple = yield* catalogPage(fixture, { fields: 'card', q: 'needle' });
+      expect(multiple.products[0]?.searchMatch).toEqual({ count: 2, kind: 'multiple' });
+      expect((yield* catalogPage(fixture, { fields: 'card', q: 'Family' })).products[0]?.searchMatch).toEqual({
+        kind: 'product',
+      });
+      for (const q of ['Family EXACT', 'needle M8']) {
+        const page = yield* catalogPage(fixture, { fields: 'card', q });
+        expect(page.total).toBe(1);
+        expect(page.products[0]?.searchMatch).toMatchObject(
+          q === 'Family EXACT' ? { count: 2, kind: 'multiple' } : { kind: 'single', variant: { id: 'variant-long' } },
+        );
+      }
+      expect(yield* idsOf(fixture, { q: 'info-only' })).toEqual([]);
+      expect((yield* catalogPage(fixture, { fields: 'card', q: 'FREE' })).products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: { grossPriceMinor: 0, id: 'variant-zero', priceMinor: 0 },
+      });
+      expect((yield* catalogPage(fixture, { fields: 'card', q: '  ' })).products[0]?.searchMatch).toBeUndefined();
+    }),
+  ),
 );
 
 it.live('returns onlyVariant only for the whole active sellable singleton set and never fabricates attribution', () => {
@@ -2281,10 +2320,7 @@ it.live('returns onlyVariant only for the whole active sellable singleton set an
         kind: 'product',
         onlyVariant: { id: 'variant-only' },
       });
-      expect((yield* catalogPage(fixture, { fields: 'card', q: 'info-only' })).products[0]?.searchMatch).toMatchObject({
-        kind: 'unattributed',
-        onlyVariant: { id: 'variant-only' },
-      });
+      expect(yield* idsOf(fixture, { q: 'info-only' })).toEqual([]);
     }),
   );
 });
@@ -2639,18 +2675,17 @@ it.live('historical inline-only onlyVariant comes from the entire genuine active
       const active = full.products[0]?.variantRecords?.filter((variant) => variant.active);
       expect(active).toHaveLength(1);
       const leaf = approvedInlineLeaf(full, 'legacy-exact');
-      for (const q of ['Legacy family', 'informational-only']) {
-        const expectedKind = q === 'Legacy family' ? 'product' : 'unattributed';
-        expect((yield* catalogPage(fixture, { fields: 'card', q })).products[0]?.searchMatch).toMatchObject({
-          kind: expectedKind,
-          onlyVariant: {
-            grossPriceMinor: leaf.grossPriceMinor,
-            id: leaf.id,
-            priceMinor: leaf.priceMinor,
-            stockOnHand: leaf.stockOnHand,
-          },
-        });
-      }
+      const page = yield* catalogPage(fixture, { fields: 'card', q: 'Legacy family' });
+      expect(page.products[0]?.searchMatch).toMatchObject({
+        kind: 'product',
+        onlyVariant: {
+          grossPriceMinor: leaf.grossPriceMinor,
+          id: leaf.id,
+          priceMinor: leaf.priceMinor,
+          stockOnHand: leaf.stockOnHand,
+        },
+      });
+      expect(yield* idsOf(fixture, { q: 'informational-only' })).toEqual([]);
     }),
   ),
 );
@@ -2672,8 +2707,8 @@ it.live('historical inline-only missing identity or price has exact full-detail 
       expect(full.products[0]?.variantRecords).toBeUndefined();
       for (const q of ['UNPRICED', 'NOIDENTITY', 'informational-only']) {
         const compact = yield* catalogPage(fixture, { fields: 'card', q });
-        expect(compact.total).toBe(1);
-        expect(compact.products[0]?.searchMatch).toEqual({ kind: 'unattributed' });
+        expect(compact.total).toBe(0);
+        expect(compact.products).toEqual([]);
       }
     }),
   ),

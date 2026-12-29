@@ -220,6 +220,36 @@ const returnedTotal = (sourceTotal: number, publicControl: boolean) => {
   return revision === 1 ? sourceTotal : sourceTotal + 1;
 };
 
+const contentEntry = (useKey: string, url: string, language = "cs") => ({
+  contentId: useKey,
+  language,
+  link: { state: "available", url },
+  name: useKey,
+  useKey,
+});
+
+const serveSearch = (catalog: ReturnType<typeof ownerDouble>) =>
+  serveHttp(async (request) => {
+    if (!new URL(request.url).pathname.endsWith("/search-suggestions")) {
+      return await catalog(request);
+    }
+    return Response.json({
+      groups: [
+        {
+          group: "CONTENT",
+          items: [
+            contentEntry("blog-din", "/cs/blog/din"),
+            contentEntry("page-faq", "/faq"),
+            contentEntry("page-wrong", "/other"),
+            contentEntry("blog-other", "/blog/other", "sk"),
+            contentEntry("slot-other", "/slot-other"),
+          ],
+        },
+      ],
+      state: "suggestions",
+    });
+  });
+
 beforeEach(async () => {
   // Fresh real module instances isolate the process caches without replacing any export.
   rstest.resetModules();
@@ -232,7 +262,7 @@ beforeEach(async () => {
   hideProduct = false;
   returnedVariantCount = 2;
   productDelayMs = 0;
-  network = await serveHttp(
+  network = await serveSearch(
     ownerDouble(async (owner) => {
       const rawPayload = {
         audience: owner.owner,
@@ -406,6 +436,19 @@ describe("header search BFF", () => {
       ],
       total: 37,
     });
+  });
+  it("uses only confirmed article and information routes in the active language", async () => {
+    const response = await ask("din");
+    expect(await response.json()).toMatchObject({
+      content: [
+        { kind: "article", name: "blog-din", path: "/blog/din" },
+        { kind: "page", name: "page-faq", path: "/faq" },
+      ],
+    });
+    const request = network.requests.find((entry) =>
+      new URL(entry.url).pathname.endsWith("/search-suggestions"),
+    );
+    expect(await request?.json()).toEqual({ locale: "cs", query: "din" });
   });
   it("routes an exact variant SKU to that variant with its own price without a full read", async () => {
     const bodyResponse = await ask("933a2m8");
