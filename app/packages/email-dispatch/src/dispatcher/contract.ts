@@ -281,6 +281,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
   payment: Schema.optionalKey(
     Schema.Struct({
       method: AkrosOrderPaymentMethodSchema,
+      priceMinor: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
       provider: Schema.optionalKey(Schema.String),
       providerRef: Schema.optionalKey(Schema.String),
       status: Schema.optionalKey(Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED'])),
@@ -290,7 +291,9 @@ export const AkrosOrderInputSchema = Schema.Struct({
   /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({
+      label: Schema.optionalKey(Schema.String),
       method: AkrosOrderShippingMethodSchema,
+      pickupBranch: Schema.optionalKey(Schema.NonEmptyString),
       priceMinor: Schema.Finite,
       vatRate: Schema.Finite,
     }),

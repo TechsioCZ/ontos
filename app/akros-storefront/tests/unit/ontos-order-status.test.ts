@@ -93,6 +93,32 @@ describe("live order status BFF", () => {
       readName: "records",
     });
   });
+  it.each(["akros", "sroubshop"])(
+    "limits guest PDF metadata to the shop with guest downloads (%s)",
+    async (brand) => {
+      rstest.stubEnv("STOREFRONT_BRAND", brand);
+      const documents = [
+        { file: { byteSize: 1024, filename: "invoice.pdf" }, kind: "INVOICE", number: "INV-1" },
+      ];
+      ownerAnswer = {
+        orderStatus: {
+          documents,
+          id: orderId,
+          number: "OBJ-2026-0031",
+          status: "DELIVERED",
+          updatedAt: "2026-10-20T21:40:00.000Z",
+        },
+      };
+      const response = await ask({ clientRequestId, orderId });
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      if (brand === "sroubshop") {
+        expect(result).toMatchObject({ documents });
+      } else {
+        expect(result).not.toHaveProperty("documents");
+      }
+    },
+  );
   it("returns the storefront payment method and status with live order status", async () => {
     ownerAnswer = {
       orderStatus: {

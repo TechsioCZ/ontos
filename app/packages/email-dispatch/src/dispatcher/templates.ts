@@ -2,7 +2,7 @@ import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts'
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderDocument, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
-import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
+import type { OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
 
 export const AkrosOrderEmailEventSchema = EmailDeliveryEventSchema.pick([
@@ -79,11 +79,20 @@ export const isPickupOrder = (order: AkrosOrderInput): boolean => order.shipping
  */
 export const shippingMethodName = (
   shipping: NonNullable<AkrosOrderInput['shipping']>,
-  copy: OrderEmailCopy,
+  language: OrderEmailLanguage,
   brand: string,
 ): string => {
-  const name = copy.shippingMethods[shipping.method];
-  return shipping.method === 'OSOBNI_ODBER' ? `${name} – ${brand}` : name;
+  const name = orderEmailCopy[language].shippingMethods[shipping.method];
+  if (shipping.method !== 'OSOBNI_ODBER') {
+    return name;
+  }
+  if (brand === 'AKROS' && shipping.pickupBranch !== undefined) {
+    // The branch is part of the stored pickup label, not a lookup against the shop's current offers.
+    return language === 'cs' && shipping.label !== undefined
+      ? shipping.label
+      : `${name} – ${brand} ${shipping.pickupBranch}`;
+  }
+  return `${name} – ${brand}`;
 };
 
 /** Czech receipt label of one e-mailed event (shown next to „Odesláno e-mailem“ in the shop and staff app). */
@@ -114,7 +123,7 @@ export const akrosOrderEmail = (
   const { number, payment, shipping } = order;
   const pickup = isPickupOrder(order);
   const brand = options.storefrontName ?? 'ŠroubShop';
-  const shippingName = shipping === undefined ? undefined : shippingMethodName(shipping, copy, brand);
+  const shippingName = shipping === undefined ? undefined : shippingMethodName(shipping, options.language, brand);
   const subject =
     event === 'SHIPPED' ? copy.subject.SHIPPED(brand, number, pickup) : copy.subject[event](brand, number);
   const { reason } = options;
@@ -147,7 +156,10 @@ export const akrosOrderEmail = (
     shipping === undefined || shippingName === undefined
       ? []
       : [`${copy.shipping} – ${shippingName}: ${money(shipping.priceMinor)} ${copy.inclVat}`];
-  const paymentLine = payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}`];
+  const fee = payment?.priceMinor ?? 0;
+  const feeLabel = fee > 0 ? ` – ${money(fee)}` : '';
+  const paymentLine =
+    payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}${feeLabel}`];
   // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
   // net + VAT = total, and the line grosses, the shipping tariff and the fee add up to the same total.
   const totals = [

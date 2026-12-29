@@ -105,6 +105,43 @@ test('the lines, the shipping and the total in an order e-mail add up', () => {
   expect(text).toContain('138,25 Kč');
 });
 
+test('receipt keeps the stored COD surcharge and the chosen pickup instead of quoting the current tariff', () => {
+  const decode = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema));
+  const order = decode({
+    ...stored,
+    lines: [{ productName: 'Šroub', quantity: 1, sku: 'A', unitPriceMinor: 10_000, vatRate: 21 }],
+    market: { ...stored.market, currency: 'CZK', marketCode: 'AKROS-CZ' },
+    payment: { method: 'CASH_ON_DELIVERY', priceMinor: 4000, status: 'UNPAID' },
+    shipping: { method: 'PPL', priceMinor: 13_000, vatRate: 21 },
+    totalMinor: 29_100,
+    totalVatMinor: 4356,
+  });
+  const options = { ...planOptions, language: 'cs' as const };
+  const receipt = akrosOrderEmail(order, 'ORDER_CREATED', options);
+  for (const body of [receipt.html, receipt.text]) {
+    expect(body).toContain('130,00 Kč');
+    expect(body.match(/40,00 Kč/gu)).toHaveLength(1);
+    expect(body).toContain('291,00 Kč');
+  }
+  const pickup = decode({
+    ...order,
+    payment: { method: 'CASH_AT_STORE', priceMinor: 0 },
+    shipping: {
+      label: 'Osobní odběr – Údlice',
+      method: 'OSOBNI_ODBER',
+      pickupBranch: '006',
+      priceMinor: 0,
+      vatRate: 21,
+    },
+    totalMinor: 12_100,
+    totalVatMinor: 2100,
+  });
+  const confirmation = akrosOrderEmail(pickup, 'ORDER_CREATED', options);
+  expect(confirmation.text).toContain('Údlice');
+  expect(confirmation.html).toContain('Údlice');
+  expect(confirmation.text).not.toContain('40,00 Kč');
+});
+
 test('AKROS separates acceptance, waiting and actual settlement and leaves fulfilment to ERP', () => {
   const options = { ...planOptions, language: 'en' as const, paymentsSince: stored.createdAt };
   const order = { ...stored, history: [], status: 'CONFIRMED' };

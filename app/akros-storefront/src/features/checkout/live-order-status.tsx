@@ -3,7 +3,8 @@ import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { isOnlinePaymentDue, orderDocumentHref } from "@/ontos/order-model";
+import { useBrand } from "@/brand/brand-context";
+import { isOnlinePaymentDue, orderDocumentHref, showPaymentStatus } from "@/ontos/order-model";
 import type { CustomerOrderDocument } from "@/ontos/order-model";
 import { methodName } from "./method-name";
 import { OnlinePaymentDue } from "./online-payment";
@@ -201,6 +202,7 @@ export const LiveOrderStatus = ({
   }
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   const { account, checkout } = useDictionary();
+  const brand = useBrand();
   const copy = checkout.liveStatus;
   const { locale } = useMoney();
   const statusLabels: Readonly<Record<string, string>> = account.orderStatus;
@@ -229,8 +231,10 @@ export const LiveOrderStatus = ({
             {state.payment !== undefined && (
               <span className="block text-sm">
                 {copy.payment}{" "}
-                {methodName(checkout.methods, "payment", state.payment.method, state.payment.label)}{" "}
-                · {account.paymentStatus[state.payment.status]}
+                {methodName(checkout.methods, "payment", state.payment.method, state.payment.label)}
+                {showPaymentStatus(brand.id, state.payment.method, state.payment.status)
+                  ? ` · ${account.paymentStatus[state.payment.status]}`
+                  : null}
               </span>
             )}
             <span className="block text-xs text-(--color-fg-secondary)">

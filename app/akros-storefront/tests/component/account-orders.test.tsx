@@ -236,6 +236,41 @@ describe("account orders from OntOS", () => {
     },
   );
 
+  it("keeps the charged COD fee visible before payment confirmation", () => {
+    const cod: CustomerOrder = {
+      ...orders[0],
+      payment: { label: "COD", method: "CASH_ON_DELIVERY", priceMinor: 4000, status: "UNPAID" },
+      totalMinor: 28_200,
+    };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={cod} />
+      </CartProvider>,
+    );
+    const row = screen.getByText(/Dobírka/u, { selector: "dd" });
+    expect(row.textContent).toMatch(/40(?:,00)?\s*Kč/u);
+    expect(row.textContent).not.toMatch(/Zaplaceno|Neuhrazeno/u);
+  });
+
+  it("keeps the branch of the placed pickup on the shopper's order", () => {
+    const pickup: CustomerOrder = {
+      ...orders[0],
+      shipping: {
+        label: "Osobní odběr – Údlice",
+        method: "OSOBNI_ODBER",
+        pickupBranch: "006",
+        priceMinor: 0,
+        vatRate: 21,
+      },
+    };
+    render(
+      <CartProvider storage={null}>
+        <AccountOrderDetail order={pickup} />
+      </CartProvider>,
+    );
+    expect(screen.getByText(/Údlice/u, { selector: "dt" })).toBeTruthy();
+  });
+
   it("adds a payment row to the order summary", () => {
     const paidOrder: CustomerOrder = {
       ...orders[0],

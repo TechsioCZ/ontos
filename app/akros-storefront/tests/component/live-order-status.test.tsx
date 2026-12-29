@@ -8,6 +8,36 @@ const orderId = "e12a77c6-c624-46bf-88fe-13d8c386e099";
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
 
 describe("LiveOrderStatus", () => {
+  it.each(["CASH_ON_DELIVERY", "BANK_TRANSFER_ADVANCE"])(
+    "does not infer settlement or arrears from a delivered %s order",
+    async (method) => {
+      const network = await serveHttp(() =>
+        Response.json({
+          final: true,
+          payment: { label: method, method, status: "UNPAID" },
+          status: "DELIVERED",
+          statusLabel: "Done",
+          updatedAt: "2026-10-20T21:40:00.000Z",
+        }),
+      );
+      try {
+        browserAt(network.origin);
+        render(<LiveOrderStatus cardGateway clientRequestId={clientRequestId} orderId={orderId} />);
+        const output = screen.getByRole("status");
+        await waitFor(() =>
+          expect(output.textContent).toContain(
+            method === "CASH_ON_DELIVERY" ? "Dobírka" : "Bankovní převod",
+          ),
+        );
+        expect(output.textContent).not.toMatch(/Neuhrazeno|Zaplaceno/u);
+      } finally {
+        cleanup();
+        await network.idle();
+        await network.close();
+      }
+    },
+  );
+
   it("clears the previous order's retry while the next confirmation loads", async () => {
     const late: PromiseWithResolvers<void> = Promise.withResolvers();
     let attempt = 0;

@@ -2,6 +2,8 @@ import type {
   OrderCutSnapshotSchema,
   OrderErpDocumentKind,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type { AkrosPickupBranch } from "@app/merchandise-storefront-contracts/akros-shipping";
+import type { BrandId } from "@/brand/types";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import { requireCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -98,12 +100,24 @@ export interface CustomerOrder {
     status?: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
   };
   pricesIncludeVat?: boolean;
-  shipping?: { label: string; method: string; priceMinor: number; vatRate: number };
+  shipping?: {
+    label: string;
+    method: string;
+    pickupBranch?: AkrosPickupBranch;
+    priceMinor: number;
+    vatRate: number;
+  };
   status: OntosOrderStatus;
   totalMinor: number;
   totalVatMinor: number;
   updatedAt: string;
 }
+
+/** AKROS announces a transfer or COD settlement only once the owner has confirmed it. */
+export const showPaymentStatus = (brand: BrandId, method: string, status: string) =>
+  brand !== "akros" ||
+  status === "PAID" ||
+  (method !== "BANK_TRANSFER_ADVANCE" && method !== "CASH_ON_DELIVERY");
 
 /** What decides whether an order still has an online payment to make, and what its gateway session shows. */
 export interface OnlinePaymentOrder {

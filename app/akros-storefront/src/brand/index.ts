@@ -25,6 +25,7 @@ export const toClientBrand = (brand: Brand, locale: string | undefined): ClientB
   return {
     contact,
     copyright: copy.copyright,
+    id: brand.id,
     logo: brand.logo,
     name: brand.name,
     pickupLocations: brand.pickupLocations ?? [],
