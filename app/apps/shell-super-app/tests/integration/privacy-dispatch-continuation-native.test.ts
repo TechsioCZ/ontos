@@ -37,6 +37,7 @@ import {
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
@@ -100,7 +101,6 @@ const evidenceCapability = 'communications.core.owner-execution-evidence.record'
 const privacyProviderKey = 'privacy-continuation-module-key';
 const communicationsProviderKey = 'communications-continuation-module-key';
 const symmyProviderKey = 'symmy-continuation-module-key';
-const namespaceId = 'privacy.continuation.staff';
 const supportedStates = ['inactive', 'active', 'read_only', 'quarantined'] as const;
 
 const declaration = (key: string) =>
@@ -411,7 +411,7 @@ it.live(
               sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${principalId}::uuid,${tenantId}::uuid,${kind},${name},'active')`,
             );
             yield* exec(
-              sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${authBindingId}::uuid,${tenantId}::uuid,${principalId}::uuid,${namespaceId},'better_auth','user',${principalId},'active')`,
+              sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${authBindingId}::uuid,${tenantId}::uuid,${principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','user',${principalId},'active')`,
             );
             const email = `${principalId}@continuation.test`;
             yield* exec(
@@ -432,7 +432,7 @@ it.live(
             sql`insert into core.principals(principal_id,tenant_id,kind,display_name,status) values(${principalId}::uuid,${tenant.tenantId}::uuid,'service','Finite module','active')`,
           );
           yield* exec(
-            sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenant.tenantId}::uuid,${principalId}::uuid,${namespaceId},'better_auth','api_key',${providerKey},'active')`,
+            sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenant.tenantId}::uuid,${principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${providerKey},'active')`,
           );
         }
         const spiceDb = yield* loadSpiceDbConfig();
@@ -522,7 +522,7 @@ it.live(
         );
         const namespace = yield* Schema.decodeUnknownEffect(AuthenticationNamespaceRegistrationSchema)({
           allowedAudiences: ['communications', 'privacy', 'symmy-integration'],
-          authenticationNamespaceId: namespaceId,
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
           provider: 'better_auth',
           requiresOperationAdmission: false,
           reservationPrincipalKind: 'human',
@@ -561,7 +561,10 @@ it.live(
           ]),
           Layer.succeed(CoreDatabase, runtime),
           Layer.succeed(AuthDatabase, auth),
-          Layer.succeed(PrincipalResolver, makePrincipalResolver(runtime, { authenticationNamespaceId: namespaceId })),
+          Layer.succeed(
+            PrincipalResolver,
+            makePrincipalResolver(runtime, { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }),
+          ),
           Layer.succeed(TenantModuleStateService, makeTenantModuleStateService(runtime)),
           Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
           Layer.succeed(GatewayDelegationExchangeLedger, makeGatewayDelegationExchangeLedger(auth.executor)),
@@ -598,7 +601,6 @@ it.live(
             Effect.provide(GatewayNativeEvidenceLive),
             Effect.provide(services),
             Effect.provideService(ConfigProvider.ConfigProvider, configuration),
-            Effect.provideService(AuthenticationNamespaceRegistry, namespaceRegistry),
           );
         const refused = (
           subject: (typeof GatewayDelegatedContextRequestSchema.Encoded)['subject'],

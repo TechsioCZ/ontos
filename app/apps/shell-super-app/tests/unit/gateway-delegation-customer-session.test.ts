@@ -24,14 +24,7 @@ import {
 import type { PrincipalResolverService, ResolvedPrincipalIdentity } from '@app/core-runtime';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { ProviderSubjectIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
-import {
-  AuthenticationNamespaceRegistry,
-  makeAuthenticationNamespaceRegistry,
-} from '@app/core-runtime/auth/external-identity-admission';
-import {
-  STAFF_AUTHENTICATION_NAMESPACE_ID,
-  staffAuthenticationNamespaceRegistration,
-} from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { OperationalScopeResolver, makeOperationalScopeResolver } from '@app/core-runtime/operations/context';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
@@ -649,17 +642,6 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       providerEndpointAudience: customerContext,
     }),
   );
-  const staffRegistry = makeAuthenticationNamespaceRegistry([
-    yield* staffAuthenticationNamespaceRegistration([
-      'privacy',
-      'catalog',
-      'pricing',
-      order,
-      customerContext,
-      'assortment',
-      'availability',
-    ]),
-  ]);
   const moduleStates = modules.map(([, moduleId]) =>
     Schema.decodeUnknownSync(TenantModuleStateRecordSchema)({
       moduleKey: moduleId,
@@ -714,7 +696,6 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
                 : Effect.succeed(moduleStates),
           }),
         ),
-        Effect.provideService(AuthenticationNamespaceRegistry, staffRegistry),
         Effect.provide(enrolment),
         Effect.provideService(ShellInstalledModuleCatalog, {
           load: Effect.succeed(

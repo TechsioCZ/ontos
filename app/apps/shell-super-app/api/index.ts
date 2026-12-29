@@ -32,11 +32,7 @@ import type { GatewayReleaseRefusalHeaders } from './auth/gateway-release-refusa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import {
-  delegationNamespaceRegistryEffect,
-  delegationNamespaceRegistryOf,
-  privacyDispatchOriginatorNamespaces,
-} from './auth/gateway-delegation-namespaces.ts';
+import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
 import { isTenantLevelAudience } from './auth/gateway-tenant-level.ts';
 import { admitAssertionSubject } from './auth/gateway-assertion-evidence.ts';
 import {
@@ -140,7 +136,6 @@ import {
   API_KEY_GATEWAY_CONTEXT_HEADER,
   GATEWAY_MODULE_NOT_INSTALLED_TYPE,
   GatewayContextResponseSchema,
-  GatewayPrivacyDispatchSubjectSchema,
 } from '@app/shared-contracts';
 import type { ApiKeyGatewayContextRequest, GatewayContextProblem, GatewayRefusalReason } from '@app/shared-contracts';
 import {
@@ -3829,17 +3824,6 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             }),
           );
           yield* refuseStorefrontClientCaller(verified.providerKeyId);
-          // Only the finite Privacy dispatch resolves the original human at Privacy. The issuer
-          // independently checks the authenticated module binding and the native dispatch evidence.
-          const delegationNamespaceRegistry = yield* (
-            Schema.is(GatewayPrivacyDispatchSubjectSchema)(payload.subject)
-              ? privacyDispatchOriginatorNamespaces
-              : delegationNamespaceRegistryOf(verified.providerKeyId)
-          ).pipe(
-            Effect.catchTag('GatewayDelegationError', (error) =>
-              refuse(gatewayAuthenticationUnavailableProblem(), error.reason),
-            ),
-          );
           const requestCorrelation = correlationFromRequest(request);
           const storefrontSearchRead = storefrontSearchReadOf(request);
           // The issuer writes the warning of its own refusals: it knows the calling module and the subject's tenant.
@@ -3849,7 +3833,6 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
             storefrontSearchRead,
             verifiedProviderKeyId: verified.providerKeyId,
           }).pipe(
-            Effect.provideService(AuthenticationNamespaceRegistry, delegationNamespaceRegistry),
             // The exchanges of one storefront request share its client binding read: one caller, one request the
             // edge generated an identifier for. The correlation is not that key, since a storefront client may choose
             // it; an exchange that names no generated request shares nothing. A read-only storefront search shares

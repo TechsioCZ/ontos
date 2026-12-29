@@ -44,6 +44,7 @@ import {
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
@@ -489,7 +490,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           'objects',
         );
         yield* admin.executor.execute(
-          sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${holder.authBindingId}::uuid,${tenantId}::uuid,${holder.principalId}::uuid,'privacy.native.staff','better_auth','user',${holder.principalId},'active')`,
+          sql`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${holder.authBindingId}::uuid,${tenantId}::uuid,${holder.principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','user',${holder.principalId},'active')`,
           'objects',
         );
         const email = `${holder.principalId}@privacy.test`;
@@ -505,7 +506,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           'objects',
         );
         yield* admin.executor.execute(
-          sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${principalId}::uuid,'privacy.native.staff','better_auth','api_key',${providerKey},'active')`,
+          sql`insert into core.principal_auth_bindings(tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status) values(${tenantId}::uuid,${principalId}::uuid,${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${providerKey},'active')`,
           'objects',
         );
       }
@@ -591,7 +592,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
       );
       const namespace = yield* Schema.decodeUnknownEffect(AuthenticationNamespaceRegistrationSchema)({
         allowedAudiences: ['privacy', 'symmy-integration'],
-        authenticationNamespaceId: 'privacy.native.staff',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
         provider: 'better_auth',
         requiresOperationAdmission: false,
         reservationPrincipalKind: 'human',
@@ -617,7 +618,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         Layer.succeed(AuthDatabase, auth),
         Layer.succeed(
           PrincipalResolver,
-          makePrincipalResolver(runtime, { authenticationNamespaceId: 'privacy.native.staff' }),
+          makePrincipalResolver(runtime, { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID }),
         ),
         Layer.succeed(TenantModuleStateService, makeTenantModuleStateService(runtime)),
         Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
@@ -666,7 +667,6 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           Effect.provide(GatewayOriginatorEvidenceLive),
           Effect.provide(services),
           Effect.provideService(ConfigProvider.ConfigProvider, configuration),
-          Effect.provideService(AuthenticationNamespaceRegistry, namespaceRegistry),
         );
       const receive = (token: string, audience: 'privacy' | 'symmy-integration', selected = snapshot) =>
         bindGatewayPrincipalVerifier(audience, { appId: audience, buildMarker: `${audience}-build` })
@@ -701,7 +701,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authBindingId: holder.authBindingId,
           authContextRef: 'privacy-native:original-human',
-          authenticationNamespaceId: 'privacy.native.staff',
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
           authMethod: 'session',
           legalEntityId,
           principalId: holder.principalId,
@@ -1033,7 +1033,7 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         Object.setPrototypeOf(reflectedClone, Object.getPrototypeOf(opaque));
         expect(readAdmittedPrivacyDispatch(reflectedClone)).toBeUndefined();
         const modulePrincipal = yield* makePrincipalResolver(runtime, {
-          authenticationNamespaceId: 'privacy.native.staff',
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
         }).resolveBetterAuthApiKey(symmyProviderKey);
         const actor = yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
           appId: 'symmy-integration',
